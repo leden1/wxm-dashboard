@@ -160,9 +160,10 @@ export default function App() {
         <div className="setup">
           <h2>No data yet</h2>
           <p>
-            Ingestion pulls from the WeatherXM Pro API every 5 minutes. To start collecting immediately, backfill:
+            The Worker pulls from the WeatherXM Pro API once an hour. WeatherXM only exposes the last 7 days
+            of history, so backfill at most 6 days and let the Worker accumulate the rest:
           </p>
-          <pre>curl -X POST "https://YOUR-WORKER/api/admin/backfill?days=30" -H "Authorization: Bearer $ADMIN_TOKEN"</pre>
+          <pre>curl -X POST "https://YOUR-WORKER/api/admin/backfill?days=6" -H "Authorization: Bearer $ADMIN_TOKEN"</pre>
           <p className="muted">See README.md for the full setup.</p>
         </div>
       )}

@@ -2,9 +2,10 @@ import { useEffect, useRef } from 'react';
 import * as echarts from 'echarts/core';
 import { BarChart, LineChart } from 'echarts/charts';
 import type { BarSeriesOption, LineSeriesOption } from 'echarts/charts';
-import { DataZoomComponent, LegendComponent, TooltipComponent } from 'echarts/components';
+import { DataZoomComponent, GridComponent, LegendComponent, TooltipComponent } from 'echarts/components';
 import type {
   DataZoomComponentOption,
+  GridComponentOption,
   LegendComponentOption,
   TooltipComponentOption,
 } from 'echarts/components';
@@ -12,12 +13,17 @@ import { CanvasRenderer } from 'echarts/renderers';
 import type { ComposeOption } from 'echarts/core';
 
 type ChartOption = ComposeOption<
-  LineSeriesOption | BarSeriesOption | TooltipComponentOption | LegendComponentOption | DataZoomComponentOption
+  | LineSeriesOption
+  | BarSeriesOption
+  | GridComponentOption
+  | TooltipComponentOption
+  | LegendComponentOption
+  | DataZoomComponentOption
 >;
 import { SeriesPoint } from './api';
 import { ChartDef } from './metrics';
 
-echarts.use([BarChart, LineChart, DataZoomComponent, LegendComponent, TooltipComponent, CanvasRenderer]);
+echarts.use([BarChart, LineChart, GridComponent, DataZoomComponent, LegendComponent, TooltipComponent, CanvasRenderer]);
 
 interface Props {
   def: ChartDef;

@@ -7,7 +7,8 @@ loudly, proven with real ingestions. Chart/aggregation (P2) work is untouched.
 
 | Thing | State |
 |---|---|
-| Worker code (`worker/src/*`) | Refactored, `npx tsc --noEmit` clean, **deployed**. Current version `fabd59a6-246d-4403-aad6-246730d79e1e` (earlier P0 build: `f71d75fc-7db0-4df2-9662-f071e4fdd17e`). Deploy log is warning-free. |
+| Worker code (`worker/src/*`) | Refactored, `npx tsc --noEmit` clean, **deployed**. Current version `9097bc44-a490-475e-8a84-9d3d13ab1571` (earlier builds: `fabd59a6-246d-4403-aad6-246730d79e1e`, P0 `f71d75fc-7db0-4df2-9662-f071e4fdd17e`). Deploy log is warning-free. |
+| Web UI (`web/`) | Built into `worker/dist`, served as Worker assets at `/`. **Renders** — see "Blank-page incident" below (a missing ECharts `GridComponent` used to blank the whole page). |
 | Cron | Registered and confirmed in the deploy output: `schedule: 0 * * * *` (was `*/5 * * * *`). It really fires: `lastIngestTrigger: "cron"`, `lastIngestOk: "1"`. |
 | Remote D1 `wxm` (`641c253d-d217-409d-9a7a-e35e87731a34`) | **14,497 real rows**, `2026-11-30 00:00:00` … today, ~1440/day for Nov 30 … Dec 09 plus hourly live rows. `settings.history_next_day = 2026-12-10`. Schema unchanged, no migration. |
 | Secrets | `WXM_API_KEY`, `ADMIN_TOKEN` set on the Worker. Local copies in `worker/.dev.vars` (gitignored); template in `worker/.dev.vars.example`. |
@@ -81,17 +82,49 @@ The real key was restored from `worker/.dev.vars` and `ok:true` re-confirmed.
 * `scheduled()` logs loudly and **persists crashes to `settings`** so `/api/health` turns red
   even when only the crash path ran.
 
+## Blank-page incident (fixed and deployed 2026-12-10)
+
+The site returned HTTP 200 for `/`, the JS and every API route, but Chromium showed a completely
+empty page. Cause: `web/src/TimeChart.tsx` registered ECharts with
+`echarts.use([BarChart, LineChart, DataZoomComponent, LegendComponent, TooltipComponent, CanvasRenderer])`
+— **`GridComponent` was missing**, so `setOption` failed with
+
+```
+[ECharts] Component grid is used but not imported.
+Error: xAxis "0" not found   (thrown inside setOption -> React unmounts the whole tree -> blank page)
+```
+
+Fix: import/`use` `GridComponent` (and add `GridComponentOption` to the `ComposeOption` union), plus an
+`ErrorBoundary` in `web/src/main.tsx` so a render-time throw shows a message instead of a blank screen.
+Deployed as version `9097bc44-a490-475e-8a84-9d3d13ab1571`; verified by driving headless Chromium over
+CDP: 8 chart canvases at 695x240, cards `5.3 °C | 91 % | 2.0 m/s | 997.5 hPa | 0.00 mm/h | 0.0 | 0 W/m² | – %`.
+
+How to reproduce/diagnose a blank SPA next time (`curl` proves nothing here):
+
+```bash
+chromium --headless=new --no-sandbox --disable-gpu --remote-debugging-port=9333 \
+  --remote-debugging-address=127.0.0.1 --user-data-dir=/tmp/opencode/chrome-profile about:blank &
+node /tmp/opencode/cdp.mjs https://wxm-worker.wxm-worker.workers.dev/   # exceptions + console errors + DOM summary
+pkill -f 'remote-debugging-por[t]=9333'
+```
+
+The minified production bundle only reports `TypeError: Cannot read properties of undefined (reading 'get')`;
+running `npx vite --port 5199` and pointing Chromium at it gives the real (unminified) stack.
+
 ## Next steps (in this order)
 
-1. **P2 chart/aggregation work** (explicitly out of scope so far):
+1. **Cloud cover panel is permanently empty** — the Pro API `/latest` and `/history` responses contain no
+   cloud-cover field, so that card and the `Cloud cover (%)` chart render `– %` forever. Drop them (or
+   hide the chart) unless a derived value (e.g. from `solar_irradiance`) is wanted.
+2. **P2 chart/aggregation work** (explicitly out of scope so far):
    * `queries.ts` computes `*_min` / `*_max` that the UI never uses — surface them (min/max bands)
      or drop them.
    * Precipitation mixes `mm` (daily buckets) with `mm/h` (`precip_rate`) — needs a dual axis or a
      single unit in `web/src/App.tsx` / `web/src/metrics.ts`.
    * `web/src/TimeChart.tsx` disposes and re-inits ECharts on every update — use `setOption`.
    * `/api/series` sends `cache-control: no-store`; short-TTL caching would cut Worker/D1 traffic.
-2. Optional hardening: tests + CI (nothing is automated today), `LICENSE`, a git remote.
-3. `wrangler` 4.166.0 → 4.173.1 is available; upgrade only if something is needed from it.
+3. Optional hardening: tests + CI (nothing is automated today), `LICENSE`, a git remote.
+4. `wrangler` 4.166.0 → 4.173.1 is available; upgrade only if something is needed from it.
 
 ## Gotchas so we don't lose an hour again
 
