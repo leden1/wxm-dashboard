@@ -1,0 +1,58 @@
+export type Range = 'day' | 'week' | 'month' | 'year';
+
+export interface SeriesPoint {
+  ts: number;
+  label: string;
+  [metric: string]: number | string | null | undefined;
+}
+
+export interface SeriesResult {
+  range: Range;
+  bucketMinutes: number;
+  tzOffset: number;
+  points: SeriesPoint[];
+}
+
+export interface RawObs {
+  ts: string;
+  tsEpoch: number;
+  temp: number | null;
+  feels_like: number | null;
+  dew_point: number | null;
+  humidity: number | null;
+  precip_rate: number | null;
+  precip_mm: number | null;
+  precip_accum: number | null;
+  wind_speed: number | null;
+  wind_gust: number | null;
+  wind_dir: number | null;
+  wind_avg: number | null;
+  pressure: number | null;
+  uv_index: number | null;
+  solar_irradiance: number | null;
+  cloud_cover: number | null;
+  condition: string | null;
+  qod: number | null;
+}
+
+export interface LatestResult {
+  latest: RawObs | null;
+  firstTs: string | null;
+  lastIngest: string | null;
+  lastRowWritten?: string | null;
+  count: number;
+  tzOffset: number;
+  stationId: string;
+}
+
+export async function fetchSeries(range: Range): Promise<SeriesResult> {
+  const res = await fetch(`/api/series?range=${range}`, { cache: 'no-store' });
+  if (!res.ok) throw new Error(`series ${range}: HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function fetchLatest(): Promise<LatestResult> {
+  const res = await fetch('/api/latest', { cache: 'no-store' });
+  if (!res.ok) throw new Error(`latest: HTTP ${res.status}`);
+  return res.json();
+}

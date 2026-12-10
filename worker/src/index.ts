@@ -1,0 +1,146 @@
+import { getLatest, getSeries, isRange } from './queries';
+import type { Range } from './queries';
+import { runIngest, getSettings, setSetting } from './ingest';
+import type { Env } from './types';
+
+/** Cron runs hourly, so anything older than this means ingestion is broken. */
+const CRON_STALE_MINUTES = 75;
+/** The newest stored observation should be within the plan's reporting lag. */
+const DATA_STALE_MINUTES = 120;
+
+function json(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+  });
+}
+
+/** Accepts both D1 datetime strings (UTC) and ISO timestamps from settings. */
+function minutesAgo(ts: string | null | undefined): number | null {
+  if (!ts) return null;
+  const iso = ts.length === 19 ? `${ts.replace(' ', 'T')}Z` : ts;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? (Date.now() - ms) / 60_000 : null;
+}
+
+async function handleHealth(env: Env): Promise<Response> {
+  const s = await getSettings(env, [
+    'last_ingest',
+    'last_ingest_trigger',
+    'last_ingest_ok',
+    'last_ingest_error',
+    'history_next_day',
+  ]);
+  const data = await getLatest(env);
+  const ingestAge = minutesAgo(s.last_ingest);
+  // Data age is measured against the newest *stored row*: a cron that keeps
+  // firing but fails to fetch anything must look unhealthy, not healthy.
+  const dataAge = minutesAgo(data.latest?.ts ?? null);
+  const errors: string[] = [];
+
+  if (ingestAge === null) errors.push('ingestion has never run');
+  else if (ingestAge > CRON_STALE_MINUTES) {
+    errors.push(`last ingest ${Math.round(ingestAge)} min ago (cron interval is 60 min)`);
+  }
+  if (s.last_ingest_ok === '0') errors.push(`last ingest failed: ${s.last_ingest_error || 'unknown error'}`);
+  if (data.latest === null) errors.push('no observations stored');
+  else if (dataAge !== null && dataAge > DATA_STALE_MINUTES) {
+    errors.push(`newest observation is ${Math.round(dataAge)} min old`);
+  }
+
+  return json({
+    ok: errors.length === 0,
+    now: new Date().toISOString(),
+    stationId: env.WXM_STATION_ID,
+    station: env.WXM_STATION_NAME ?? null,
+    rows: data.count,
+    lastObs: data.latest?.ts ?? null,
+    lastObsAgeMinutes: dataAge === null ? null : Math.round(dataAge),
+    lastIngestAt: s.last_ingest,
+    lastIngestAgeMinutes: ingestAge === null ? null : Math.round(ingestAge),
+    lastIngestTrigger: s.last_ingest_trigger,
+    lastIngestOk: s.last_ingest_ok,
+    historyNextDay: s.history_next_day,
+    errors,
+  });
+}
+
+/** Bearer-token check for the admin routes. */
+function authorized(req: Request, env: Env): boolean {
+  const token = env.ADMIN_TOKEN;
+  if (!token) return false; // admin disabled until a token is configured
+  const header = req.headers.get('authorization') ?? '';
+  const candidate = header.startsWith('Bearer ') ? header.slice(7) : (req.headers.get('x-admin-token') ?? '');
+  if (!candidate || candidate.length !== token.length) return false;
+  // compare without an early exit so the token cannot be probed by timing
+  let diff = 0;
+  for (let i = 0; i < token.length; i++) diff |= candidate.charCodeAt(i) ^ token.charCodeAt(i);
+  return diff === 0;
+}
+
+export default {
+  async fetch(req: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
+    const url = new URL(req.url);
+    const p = url.pathname;
+
+    if (p.startsWith('/api/')) {
+      try {
+        if (p === '/api/health') return await handleHealth(env);
+        if (p === '/api/latest') return json(await getLatest(env));
+
+        if (p === '/api/series') {
+          const range = url.searchParams.get('range') ?? 'week';
+          if (!isRange(range)) return json({ error: `invalid range: ${range}` }, 400);
+          return json(await getSeries(env, range));
+        }
+
+        if (p.startsWith('/api/admin/')) {
+          if (req.method !== 'POST') return json({ error: 'use POST' }, 405);
+          if (!authorized(req, env)) return json({ error: 'unauthorized' }, 401);
+          if (p === '/api/admin/ingest') return json(await runIngest(env, 1, 'manual'));
+          if (p === '/api/admin/backfill') {
+            const days = Math.min(Math.max(Number.parseInt(url.searchParams.get('days') ?? '3', 10) || 3, 1), 6);
+            return json(await runIngest(env, days, 'manual'));
+          }
+          return json({ error: 'not found' }, 404);
+        }
+
+        return json({ error: 'not found' }, 404);
+      } catch (e) {
+        console.error(`/api error ${p}:`, e instanceof Error ? `${e.message}\n${e.stack ?? ''}` : String(e));
+        return json({ error: 'internal error' }, 500);
+      }
+    }
+
+    // SPA: hashed assets and index.html come from the static assets binding.
+    return env.ASSETS.fetch(req);
+  },
+
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(
+      runIngest(env, 1, 'cron')
+        .then((report) => {
+          if (!report.ok) {
+            console.error(`[cron] INGEST FAILED: ${report.errors.join('; ')}`);
+            return;
+          }
+          console.log(
+            `[cron] ok written=${report.written} days=${report.days.map((d) => `${d.day}:${d.written}`).join(',') || '-'}`,
+          );
+        })
+        .catch(async (e: unknown) => {
+          // Config/DB faults must be visible to /api/health, not only in logs.
+          const message = e instanceof Error ? e.message : String(e);
+          console.error(`[cron] INGEST CRASHED: ${message}`, e instanceof Error ? e.stack : '');
+          try {
+            await setSetting(env, 'last_ingest', new Date().toISOString());
+            await setSetting(env, 'last_ingest_trigger', 'cron');
+            await setSetting(env, 'last_ingest_ok', '0');
+            await setSetting(env, 'last_ingest_error', `crash: ${message}`.slice(0, 500));
+          } catch {
+            console.error('[cron] could not record the failure in settings');
+          }
+        }),
+    );
+  },
+};

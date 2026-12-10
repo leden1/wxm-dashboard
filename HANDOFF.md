@@ -1,0 +1,110 @@
+# Handoff — 2026-12-10 (P0 complete and live in production)
+
+Scope of this round: **P0 only** — quota-safe cron cadence + a health check that fails
+loudly, proven with real ingestions. Chart/aggregation (P2) work is untouched.
+
+## State right now
+
+| Thing | State |
+|---|---|
+| Worker code (`worker/src/*`) | Refactored, `npx tsc --noEmit` clean, **deployed**. Current version `fabd59a6-246d-4403-aad6-246730d79e1e` (earlier P0 build: `f71d75fc-7db0-4df2-9662-f071e4fdd17e`). Deploy log is warning-free. |
+| Cron | Registered and confirmed in the deploy output: `schedule: 0 * * * *` (was `*/5 * * * *`). It really fires: `lastIngestTrigger: "cron"`, `lastIngestOk: "1"`. |
+| Remote D1 `wxm` (`641c253d-d217-409d-9a7a-e35e87731a34`) | **14,497 real rows**, `2026-11-30 00:00:00` … today, ~1440/day for Nov 30 … Dec 09 plus hourly live rows. `settings.history_next_day = 2026-12-10`. Schema unchanged, no migration. |
+| Secrets | `WXM_API_KEY`, `ADMIN_TOKEN` set on the Worker. Local copies in `worker/.dev.vars` (gitignored); template in `worker/.dev.vars.example`. |
+| `worker/wrangler.jsonc` | Only config file (a `wrangler.toml` must never sit next to it). Dropped the invalid `observability.included_logs` key that made every wrangler run warn. |
+| `seed` script | Resolved: `scripts/gen-fixture.mjs` writes `fixtures/sample.sql`, `npm run seed` applies it to the **local** D1. `src/seed.ts` is gone and no longer referenced. |
+| Git | First commit made today (repo had 0 commits, still no remote). |
+
+## Production proof (the two P0 acceptance criteria)
+
+Healthy, after `npm run backfill -- 4` filled Dec 06–09 (1440 rows/day, `nextDay` advanced):
+
+```
+POST /api/admin/ingest  → ok:true fetched=4320 written=4320 nextDay=2026-12-10 errors=[]
+GET  /api/health        → ok:true rows:14497 lastObsAgeMinutes:0 lastIngestTrigger:"cron"
+                          lastIngestOk:"1" historyNextDay:"2026-12-10" errors:[]
+```
+
+Loud failure, with a deliberately bad `WXM_API_KEY` secret:
+
+```
+POST /api/admin/ingest  → ok:False latestStatus:401 written:0
+                          errors:["latest: API key is invalid"]
+GET  /api/health        → ok:false lastIngestOk:"0"
+                          errors:["last ingest failed: latest: API key is invalid"]
+```
+
+Note the trap this catches: at that moment the newest stored row was only **1 minute old**,
+so a staleness-only health check would have said `ok:true` while ingestion was dead.
+The real key was restored from `worker/.dev.vars` and `ok:true` re-confirmed.
+**Secret changes take ~2 minutes to reach the running Worker** — the first ingest after
+`wrangler secret put` still used the old key.
+
+## Verified against the live Pro API (not from docs)
+
+* `GET /api/stations` → `[{id, name, …}]`; filters/`q` ignored. Stations are addressed by
+  **deviceId (UUID v1)**: `00000000-0000-1000-8000-000000000000` ("Beautiful Stone Water").
+  The friendly name in `WXM_STATION_NAME` is display-only.
+* `GET /api/stations/{id}/latest` → `{observation, health, location}`; `observation.timestamp`
+  is **ISO-UTC**, fields **snake_case** (`rainRate` is the exception), no `cloud_cover` /
+  `wind_avg` / `sea_level`.
+* `GET /api/stations/{id}/history?start=YYYY-MM-DD&end=YYYY-MM-DD` → array of
+  `{date, health, location, observations:[≤1440]}` (≈400 KB/day). Timestamps are **station-local +
+  `utcOffset`**, fields **camelCase**. Inclusive range; **today → 404 `Data not found`**
+  (a day is published only once complete), older than the window → **400 `Requested day is over limit`**.
+  Window = `today-6 … today-1`, so an outage longer than a week loses days: `runIngest`
+  skips ahead with a warning instead of looping.
+* Quota: **1000 calls / station / 30 days** (observed once as `x-ratelimit-limit: 1000`,
+  `x-ratelimit-reset: 2592000`; later responses omit those headers). Hourly cadence =
+  1 `/latest`/run + 1 history day/run ≈ **750/month** ⇒ fits. This round's manual
+  ingest/backfill/health work spent tens of calls.
+* D1: statements with **> ~100 bound parameters** fail with `too many SQL variables`.
+  Working shape: **5 rows/statement** (18 cols), **10 statements per `DB.batch()`**.
+
+## What the code does
+
+`worker/src/ingest.ts`
+* `toIsoUtc()` handles **both** timestamp formats (the old single-format parser crashed on
+  `/latest`: `unparseable timestamp: 2026-12-06T…Z`).
+* `mapLatest()` / `mapHistory()` map the two field namings onto the columns that exist in
+  `schema.sql`; `types.ts:ObsRow` is schema-exact; `qod` stores `health.data_quality.score`.
+* Upsert, not `INSERT OR IGNORE`: `ON CONFLICT(ts) DO UPDATE SET col = COALESCE(excluded.col, col)`
+  so the sparse hourly `/latest` row can never freeze out the richer 1-min history row.
+* `runIngest(env, maxDays, trigger)` = 1 `/latest` + at most `maxDays` whole history days,
+  oldest-first via `settings.history_next_day`; records `last_ingest{,_trigger,_ok,_error}`.
+
+`worker/src/index.ts`
+* `GET /api/health` answers from **data staleness** (120 min), the last-ingest outcome/error
+  and the `history_next_day` pointer — never from "a cron ran".
+* `POST /api/admin/ingest`, `POST /api/admin/backfill?days=N` (clamped 1–6), bearer
+  `ADMIN_TOKEN` compared without an early exit; admin routes answer 401 while unset.
+* `scheduled()` logs loudly and **persists crashes to `settings`** so `/api/health` turns red
+  even when only the crash path ran.
+
+## Next steps (in this order)
+
+1. **P2 chart/aggregation work** (explicitly out of scope so far):
+   * `queries.ts` computes `*_min` / `*_max` that the UI never uses — surface them (min/max bands)
+     or drop them.
+   * Precipitation mixes `mm` (daily buckets) with `mm/h` (`precip_rate`) — needs a dual axis or a
+     single unit in `web/src/App.tsx` / `web/src/metrics.ts`.
+   * `web/src/TimeChart.tsx` disposes and re-inits ECharts on every update — use `setOption`.
+   * `/api/series` sends `cache-control: no-store`; short-TTL caching would cut Worker/D1 traffic.
+2. Optional hardening: tests + CI (nothing is automated today), `LICENSE`, a git remote.
+3. `wrangler` 4.166.0 → 4.173.1 is available; upgrade only if something is needed from it.
+
+## Gotchas so we don't lose an hour again
+
+* **Never** pipe `wrangler deploy` through `head` — SIGPIPE aborts the deploy and looks like a failure.
+  Redirect to a file and `grep`/`tail` the file.
+* `pkill -f '<pattern containing wrangler/dev/port>'` matches the harness's own shell.
+  Use `pkill -f 'por[t] 8794'`.
+* Local cron test recipe: `npx wrangler dev --test-scheduled --ip 127.0.0.1 --port 8794` then
+  `curl -X POST http://127.0.0.1:8794/__scheduled` (wrangler's own `POST /cdn-cgi/local/scheduled` returns 400).
+  `wrangler dev` does not reliably hot-reload edits — restart it after changing `src/`.
+  **Stop local dev when not testing**: every `__scheduled` hit costs 2 real API calls.
+* `wrangler d1 execute --remote` can take several minutes; run it in the background and redirect
+  output to a file (its stdout is a JSON array stream, parse with `json.JSONDecoder().raw_decode`).
+* Some files report stale (Nov 20) mtimes while their content is current — re-read before "fixing".
+* Files that vanished from disk mid-session in earlier rounds: `worker/wrangler.toml`,
+  `worker/src/seed.ts`. Re-read before deleting or rewriting anything.

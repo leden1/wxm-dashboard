@@ -1,0 +1,30 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "wxm-worker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true
+  },
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "wxm",
+      "database_id": "641c253d-d217-409d-9a7a-e35e87731a34"
+    }
+  ],
+  "triggers": {
+    "crons": ["0 * * * *"]
+  },
+  "vars": {
+    "WXM_TZ_OFFSET": "60",
+    "WXM_STATION_NAME": "Beautiful Stone Water",
+    "WXM_STATION_ID": "00000000-0000-1000-8000-000000000000"
+  }
+}

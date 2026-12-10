@@ -1,0 +1,28 @@
+{
+  "name": "wxm-worker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "build": "npm --prefix ../web run build",
+    "deploy": "wrangler deploy",
+    "db:create": "wrangler d1 create wxm",
+    "db:apply": "wrangler d1 execute wxm --remote --file=./schema.sql",
+    "db:apply:local": "wrangler d1 execute wxm --local --file=./schema.sql",
+    "db:apply:remote": "wrangler d1 execute wxm --remote --file=./schema.sql",
+    "seed": "node scripts/gen-fixture.mjs && wrangler d1 execute wxm --local --file=./fixtures/sample.sql",
+    "ingest": "node scripts/admin-call.mjs ingest",
+    "backfill": "node scripts/admin-call.mjs backfill",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261120.1",
+    "typescript": "^5.6.3",
+    "wrangler": "^4.0.0"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "workerd@1.20261119.1": true
+  }
+}

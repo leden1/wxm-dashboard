@@ -1,0 +1,217 @@
+import { ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
+import { fetchLatest, fetchSeries, LatestResult, Range, SeriesPoint, SeriesResult } from './api';
+import { CHARTS } from './metrics';
+import { TimeChart } from './TimeChart';
+
+const RANGES: { id: Range; label: string }[] = [
+  { id: 'day', label: 'Day' },
+  { id: 'week', label: 'Week' },
+  { id: 'month', label: 'Month' },
+  { id: 'year', label: 'Year' },
+];
+
+const OFFLINE_AFTER_MS = 30 * 60_000;
+
+function n(v: number | string | null | undefined): number | null {
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+function decorate(points: SeriesPoint[], bucketMinutes: number): SeriesPoint[] {
+  const hours = bucketMinutes / 60;
+  let cum = 0;
+  return points.map((p) => {
+    const mm = n(p.precip_mm);
+    const rate = n(p.precip_rate);
+    if (mm === null && rate === null) {
+      return { ...p, _precip_bar: null, _precip_cum: null };
+    }
+    const intervalMm = mm ?? (rate ?? 0) * hours;
+    cum += intervalMm;
+    return { ...p, _precip_bar: Number(intervalMm.toFixed(2)), _precip_cum: Number(cum.toFixed(2)) };
+  });
+}
+
+function fmtTime(epochMs: number, tzOffsetMinutes: number): string {
+  const d = new Date(epochMs + tzOffsetMinutes * 60_000);
+  return d.toISOString().slice(5, 16).replace('T', ' ');
+}
+
+interface CardProps {
+  label: string;
+  value: string;
+  sub?: string;
+  extra?: ReactNode;
+}
+
+function Card({ label, value, sub, extra }: CardProps) {
+  return (
+    <div className="card">
+      <div className="card-label">{label}</div>
+      <div className="card-value">
+        {value}
+        {extra}
+      </div>
+      {sub && <div className="card-sub">{sub}</div>}
+    </div>
+  );
+}
+
+function WindArrow({ deg }: { deg: number | null }) {
+  if (deg === null) return null;
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="20"
+      height="20"
+      style={{ transform: `rotate(${deg}deg)`, marginLeft: 6 }}
+      aria-label={`wind direction ${Math.round(deg)}°`}
+    >
+      <path d="M12 3 L16 15 L12 12.5 L8 15 Z" fill="#3d7dd8" />
+    </svg>
+  );
+}
+
+export default function App() {
+  const [range, setRange] = useState<Range>('week');
+  const [latest, setLatest] = useState<LatestResult | null>(null);
+  const [series, setSeries] = useState<SeriesResult | null>(null);
+  const [loadingSeries, setLoadingSeries] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadLatest = useCallback(() => {
+    fetchLatest()
+      .then((r) => {
+        setLatest(r);
+        setError(null);
+      })
+      .catch((e: Error) => setError(e.message));
+  }, []);
+
+  useEffect(() => {
+    loadLatest();
+    const t = setInterval(loadLatest, 5 * 60_000);
+    return () => clearInterval(t);
+  }, [loadLatest]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoadingSeries(true);
+    fetchSeries(range)
+      .then((r) => {
+        if (!cancelled) {
+          setSeries(r);
+          setError(null);
+        }
+      })
+      .catch((e: Error) => {
+        if (!cancelled) setError(e.message);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingSeries(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [range]);
+
+  const points = useMemo(
+    () => (series ? decorate(series.points, series.bucketMinutes) : []),
+    [series],
+  );
+
+  const offline =
+    latest?.latest !== null &&
+    latest?.latest !== undefined &&
+    Date.now() - latest.latest.tsEpoch > OFFLINE_AFTER_MS;
+  const noData = latest !== null && latest.count === 0;
+
+  return (
+    <div className="page">
+      <header className="header">
+        <div>
+          <h1>Weather Station</h1>
+          {latest?.latest && (
+            <div className="muted">
+              Last reading {fmtTime(latest.latest.tsEpoch, latest.tzOffset)}
+              {latest.lastIngest ? ` · last pull ${latest.lastIngest.slice(5, 16)}` : ''}
+            </div>
+          )}
+        </div>
+        <div className="header-right">
+          {offline && <span className="badge badge-offline">station offline</span>}
+          {!offline && latest?.latest && <span className="badge badge-ok">live</span>}
+          <nav className="tabs">
+            {RANGES.map((r) => (
+              <button
+                key={r.id}
+                className={`tab ${r.id === range ? 'tab-active' : ''}`}
+                onClick={() => setRange(r.id)}
+              >
+                {r.label}
+              </button>
+            ))}
+          </nav>
+        </div>
+      </header>
+
+      {error && <div className="error">{error}</div>}
+
+      {noData && (
+        <div className="setup">
+          <h2>No data yet</h2>
+          <p>
+            Ingestion pulls from the WeatherXM Pro API every 5 minutes. To start collecting immediately, backfill:
+          </p>
+          <pre>curl -X POST "https://YOUR-WORKER/api/admin/backfill?days=30" -H "Authorization: Bearer $ADMIN_TOKEN"</pre>
+          <p className="muted">See README.md for the full setup.</p>
+        </div>
+      )}
+
+      {latest?.latest && (
+        <section className="cards">
+          <Card
+            label="Temperature"
+            value={`${fmt1(latest.latest.temp)} °C`}
+            sub={`feels ${fmt1(latest.latest.feels_like)}° · dew ${fmt1(latest.latest.dew_point)}°`}
+          />
+          <Card label="Humidity" value={`${fmt0(latest.latest.humidity)} %`} />
+          <Card
+            label="Wind"
+            value={`${fmt1(latest.latest.wind_speed)} m/s`}
+            sub={`gusts ${fmt1(latest.latest.wind_gust)} m/s`}
+            extra={<WindArrow deg={latest.latest.wind_dir} />}
+          />
+          <Card label="Pressure" value={`${fmt1(latest.latest.pressure)} hPa`} />
+          <Card label="Precipitation" value={`${fmt2(latest.latest.precip_rate)} mm/h`} sub={latest.latest.condition ?? undefined} />
+          <Card label="UV index" value={fmt1(latest.latest.uv_index)} />
+          <Card label="Solar" value={`${fmt0(latest.latest.solar_irradiance)} W/m²`} />
+          <Card label="Cloud cover" value={`${fmt0(latest.latest.cloud_cover)} %`} />
+        </section>
+      )}
+
+      <section className={`charts ${loadingSeries ? 'loading' : ''}`}>
+        {CHARTS.map((c) => (
+          <div className="chart-box" key={c.id}>
+            <div className="chart-title">
+              {c.title}
+              {c.unit ? <span className="muted"> ({c.unit})</span> : null}
+            </div>
+            <TimeChart def={c} points={points} bucketMinutes={series?.bucketMinutes ?? 5} />
+          </div>
+        ))}
+      </section>
+    </div>
+  );
+}
+
+function fmt0(v: number | null | undefined): string {
+  return v === null || v === undefined ? '–' : String(Math.round(v));
+}
+
+function fmt1(v: number | null | undefined): string {
+  return v === null || v === undefined ? '–' : v.toFixed(1);
+}
+
+function fmt2(v: number | null | undefined): string {
+  return v === null || v === undefined ? '–' : v.toFixed(2);
+}

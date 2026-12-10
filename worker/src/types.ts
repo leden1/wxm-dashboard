@@ -1,0 +1,39 @@
+export interface Env {
+  DB: D1Database;
+  /** Static assets binding (typed structurally: workers-types has no name for it). */
+  ASSETS: { fetch(request: Request): Promise<Response> };
+  WXM_API_KEY: string;
+  /** Pro API deviceId (UUID v1) of the station — from GET /api/stations. */
+  WXM_STATION_ID: string;
+  /** Friendly name, used only for display and logs. */
+  WXM_STATION_NAME?: string;
+  /** Station offset from UTC in minutes, for local-midnight bucketing. */
+  WXM_TZ_OFFSET?: string;
+  /** Override for tests/mocks. */
+  WXM_API_BASE?: string;
+  /** Secret bearer token for /api/admin/*. */
+  ADMIN_TOKEN?: string;
+}
+
+/** Must match `schema.sql` exactly — the INSERT list is derived from it. */
+export interface ObsRow {
+  ts: string;
+  temp: number | null;
+  feels_like: number | null;
+  dew_point: number | null;
+  humidity: number | null;
+  precip_rate: number | null;
+  precip_mm: number | null;
+  precip_accum: number | null;
+  wind_speed: number | null;
+  wind_gust: number | null;
+  wind_dir: number | null;
+  wind_avg: number | null;
+  pressure: number | null;
+  uv_index: number | null;
+  solar_irradiance: number | null;
+  cloud_cover: number | null;
+  condition: string | null;
+  qod: number | null;
+  created_at?: string;
+}
