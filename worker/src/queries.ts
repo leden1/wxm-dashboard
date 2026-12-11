@@ -1,5 +1,9 @@
 import { deriveCloudCover, sampleSkyWindow, stationPos } from './solar';
+import { AVG_METRICS } from './metricColumns';
+import { rollupSeriesSql } from './rollups';
 import type { Env, ObsRow } from './types';
+
+type RawSeriesRow = Record<string, number | string | null>;
 
 export type Range = 'day' | 'week' | 'month' | 'year';
 
@@ -83,11 +87,6 @@ function labelFor(bucket: string, cfg: { bucket: Bucket }, range: Range): string
   return dayLabel(bucket);
 }
 
-const AVG_METRICS = [
-  'temp', 'feels_like', 'dew_point', 'humidity', 'wind_speed', 'wind_gust',
-  'wind_avg', 'pressure', 'uv_index', 'solar_irradiance', 'cloud_cover',
-];
-
 /**
  * The Pro API does not currently report cloud cover, so `cloud_cover` above is
  * usually null in every bucket. `cloud_cover_derived` is what the UI plots: the
@@ -119,19 +118,23 @@ function withDerivedCloud(
   }
 }
 
-export async function getSeries(env: Env, range: Range): Promise<SeriesResult> {
-  const tzOffset = await getTzOffsetMinutes(env);
-  const cfg = RANGES[range];
-  const mod = tzMod(tzOffset);
-  const hours = cfg.bucketMinutes / 60;
+const AVG_METRICS_SELECT = AVG_METRICS.map((m) => `ROUND(AVG(${m}), 3) AS ${m}`).join(', ');
 
+/**
+ * Raw 1-minute aggregation. Still the only path for the 5-minute `day` range
+ * and the fallback when a non-whole-hour offset makes UTC-hour rollups inexact.
+ */
+async function rawSeries(
+  env: Env,
+  cfg: { bucket: Bucket; bucketMinutes: number; days: number },
+  mod: string,
+): Promise<RawSeriesRow[]> {
+  const hours = cfg.bucketMinutes / 60;
   // Only the averaged values are plotted. MIN/MAX used to be computed for every
-  // metric but nothing consumed them, so they are gone: the query is already a
-  // full scan of the range and year/month are the expensive cases.
-  const selects = AVG_METRICS.map((m) => `ROUND(AVG(${m}), 3) AS ${m}`).join(', ');
+  // metric but nothing consumed them, so they are gone.
   const sql = `
     SELECT ${bucketExpr(cfg.bucket, mod)} AS bucket,
-      ${selects},
+      ${AVG_METRICS_SELECT},
       ROUND(COALESCE(SUM(precip_mm), AVG(precip_rate) * ${hours}), 3) AS precip_mm,
       ROUND(MAX(precip_rate), 3) AS precip_rate,
       ROUND(MAX(precip_accum), 3) AS precip_accum,
@@ -142,9 +145,19 @@ export async function getSeries(env: Env, range: Range): Promise<SeriesResult> {
     GROUP BY bucket
     ORDER BY bucket ASC
     LIMIT 4000`;
+  const { results } = await env.DB.prepare(sql)
+    .bind(`-${cfg.days} days`)
+    .all<RawSeriesRow>();
+  return results ?? [];
+}
 
-  const { results } = await env.DB.prepare(sql).bind(`-${cfg.days} days`).all<Record<string, number | string | null>>();
-  const points: SeriesPoint[] = (results ?? [])
+function seriesFromRows(
+  rows: RawSeriesRow[],
+  cfg: { bucket: Bucket },
+  range: Range,
+  tzOffset: number,
+): SeriesPoint[] {
+  return rows
     .filter((r) => typeof r.bucket === 'string')
     .map((r) => {
       const bucket = r.bucket as string;
@@ -162,6 +175,38 @@ export async function getSeries(env: Env, range: Range): Promise<SeriesResult> {
       point.wind_dir = num(r.wind_dir);
       return point;
     });
+}
+
+export async function getSeries(env: Env, range: Range): Promise<SeriesResult> {
+  const tzOffset = await getTzOffsetMinutes(env);
+  const cfg = RANGES[range];
+  const mod = tzMod(tzOffset);
+  const hours = cfg.bucketMinutes / 60;
+
+  // Week/month/year read the UTC-hour rollups; the 5-minute day range does not
+  // fit that granularity and a non-whole-hour offset would split hours, so both
+  // of those use the raw rows.
+  let rows: RawSeriesRow[];
+  if (cfg.bucket !== '5min' && tzOffset % 60 === 0) {
+    try {
+      const { results } = await env.DB.prepare(rollupSeriesSql(cfg.bucket, mod, hours))
+        .bind(`-${cfg.days} days`)
+        .all<RawSeriesRow>();
+      rows = results ?? [];
+      // An empty rollup table (schema applied but seed not yet run, or all rows
+      // deleted) must not render a blank chart while the raw archive is intact.
+      if (rows.length === 0) rows = await rawSeries(env, cfg, mod);
+    } catch (e) {
+      // Missing rollup table (e.g. schema not applied yet): charts still work,
+      // at the old cost, until the next ingest rebuilds the hours.
+      console.warn(`rollup query failed for range=${range}; using raw observations`, e);
+      rows = await rawSeries(env, cfg, mod);
+    }
+  } else {
+    rows = await rawSeries(env, cfg, mod);
+  }
+
+  const points = seriesFromRows(rows, cfg, range, tzOffset);
   withDerivedCloud(points, cfg, env);
 
   return { range, bucketMinutes: cfg.bucketMinutes, tzOffset, points };

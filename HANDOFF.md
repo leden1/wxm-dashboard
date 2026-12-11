@@ -118,10 +118,10 @@ running `npx vite --port 5199` and pointing Chromium at it gives the real (unmin
    unused `*_min`/`*_max` were dropped; precipitation is stored as per-row mm and
    accumulated client-side; `TimeChart` reuses one ECharts instance and uses a
    time axis with explicit gaps; `/api/latest` and `/api/series` are cached;
-   history uses station-local dates and skips days the API reports as over-limit.
+   history uses station-local dates and skips days the API reports as over-limit;
+   `week|month|year` now read maintained UTC-hour rollups (`hourly_rollups`)
+   instead of scanning the 1-minute archive.
 2. **P2 remaining**:
-   * A daily/hourly rollup table would make `range=year|month` cheap on a cache
-     miss (the 300 s Cache API TTL hides the full scan today).
    * Bucketing uses one fixed `tz_offset`, so DST transitions shift local
      buckets by an hour for part of the year; store per-observation offsets or
      use an IANA zone for exactness.

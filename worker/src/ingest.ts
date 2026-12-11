@@ -1,4 +1,5 @@
 import type { Env, ObsRow } from './types';
+import { hourOf, rebuildRollups } from './rollups';
 
 const DEFAULT_BASE = 'https://pro.weatherxm.com';
 
@@ -380,6 +381,11 @@ export async function runIngest(env: Env, maxDays = 1, trigger: 'cron' | 'manual
   const yesterday = shiftDay(today, -1);
 
   const latest = await fetchLatest(env);
+  // Rollups are rebuilt from the raw rows for every UTC hour this run touches.
+  // Marking fetched (not just newly written) rows repairs an hour whose history
+  // row completed a sparse `/latest` row.
+  const touchedHours = new Set<string>();
+  if (latest.row) touchedHours.add(hourOf(latest.row.ts));
   const latestWritten = latest.row ? await insertRows(env, [latest.row]) : 0;
 
   const oldestAvailable = shiftDay(today, -(HISTORY_WINDOW_DAYS - 1));
@@ -411,6 +417,7 @@ export async function runIngest(env: Env, maxDays = 1, trigger: 'cron' | 'manual
       break;
     }
     const d = await fetchDay(env, station, nextDay);
+    for (const row of d.rows) touchedHours.add(hourOf(row.ts));
     const dayWritten = await insertRows(env, d.rows);
     days.push({ day: d.day, status: d.status, fetched: d.fetched, written: dayWritten, error: d.error });
     fetched += d.fetched;
@@ -447,6 +454,17 @@ export async function runIngest(env: Env, maxDays = 1, trigger: 'cron' | 'manual
   // on the day cap before it can re-check the pointer.
   if (nextDay > yesterday) caughtUp = true;
   if (!caughtUp && stoppedReason === null) stoppedReason = 'max-days';
+
+  // Maintain the aggregate table that serves week/month/year. A failure here
+  // must not discard the raw rows just written, but it has to be visible: stale
+  // charts should not look like an API gap.
+  try {
+    await rebuildRollups(env, touchedHours);
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    console.error(`[ingest:${trigger}] rollup rebuild failed: ${message}`);
+    errors.push(`rollups: ${message}`);
+  }
 
   await setSetting(env, 'history_next_day', nextDay);
   await setSetting(env, 'last_ingest', now.toISOString());

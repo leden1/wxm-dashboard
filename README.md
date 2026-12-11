@@ -23,6 +23,10 @@ wxm/
   on the timestamp primary key makes re-pulls free of duplicates and lets a
   sparse `/latest` row be completed by the later 1-minute history row. This is
   what makes catch-up after an outage safe.
+- After rows land, the run rebuilds the UTC-hour aggregates in `hourly_rollups`
+  for every hour it touched. `range=week|month|year` reads those instead of
+  scanning the 1-minute archive; `range=day` (5-minute buckets) and offsets that
+  are not a whole hour still use the raw rows.
 - The Pro API key stays server-side (secret); the site only calls `/api/*`.
 - WeatherXM only serves a **rolling ~7 day** history window, so this app is the
   archive: everything older than that lives in D1, and gaps left by a longer
