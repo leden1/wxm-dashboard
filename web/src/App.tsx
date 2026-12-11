@@ -186,7 +186,11 @@ export default function App() {
           <Card label="Precipitation" value={`${fmt2(latest.latest.precip_rate)} mm/h`} sub={latest.latest.condition ?? undefined} />
           <Card label="UV index" value={fmt1(latest.latest.uv_index)} />
           <Card label="Solar" value={`${fmt0(latest.latest.solar_irradiance)} W/m²`} />
-          <Card label="Cloud cover" value={`${fmt0(latest.latest.cloud_cover)} %`} />
+          <Card
+            label="Cloud cover"
+            value={`${fmt0(latest.cloudCoverDerived)} %`}
+            sub="derived from solar irradiance"
+          />
         </section>
       )}
 
@@ -196,6 +200,7 @@ export default function App() {
             <div className="chart-title">
               {c.title}
               {c.unit ? <span className="muted"> ({c.unit})</span> : null}
+              {c.note ? <span className="chart-note">{c.note}</span> : null}
             </div>
             <TimeChart def={c} points={points} bucketMinutes={series?.bucketMinutes ?? 5} />
           </div>

@@ -384,6 +384,7 @@ export async function runIngest(env: Env, maxDays = 1, trigger: 'cron' | 'manual
 
   await setSetting(env, 'history_next_day', nextDay);
   await setSetting(env, 'last_ingest', now.toISOString());
+  if (written > 0) await setSetting(env, 'last_row_written', now.toISOString());
   await setSetting(env, 'last_ingest_trigger', trigger);
   await setSetting(env, 'last_ingest_ok', errors.length === 0 ? '1' : '0');
   await setSetting(env, 'last_ingest_error', errors.join('; ').slice(0, 500));

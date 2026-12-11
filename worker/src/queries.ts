@@ -1,3 +1,4 @@
+import { deriveCloudCover, sampleSkyWindow, stationPos } from './solar';
 import type { Env, ObsRow } from './types';
 
 export type Range = 'day' | 'week' | 'month' | 'year';
@@ -87,15 +88,42 @@ const AVG_METRICS = [
   'wind_avg', 'pressure', 'uv_index', 'solar_irradiance', 'cloud_cover',
 ];
 
+/**
+ * The Pro API never reports cloud cover, so `cloud_cover` above is null in every
+ * bucket. `cloud_cover_derived` is what the UI plots: the bucket's measured mean
+ * solar irradiance compared with the clear-sky mean for the *same* window, so the
+ * comparison stays honest for 5-minute, hourly and daily buckets alike. The
+ * original column is reported untouched — if WeatherXM ever starts sending the
+ * field, the API value wins on the client and nothing here has to change.
+ */
+function withDerivedCloud(
+  points: SeriesPoint[],
+  cfg: { bucketMinutes: number },
+  env: Env,
+): void {
+  const pos = stationPos(env.WXM_STATION_LAT, env.WXM_STATION_LON);
+  for (const p of points) {
+    if (!pos) {
+      p.cloud_cover_derived = null;
+      continue;
+    }
+    p.cloud_cover_derived = deriveCloudCover(
+      num(p.solar_irradiance),
+      sampleSkyWindow(p.ts, cfg.bucketMinutes, pos),
+    );
+  }
+}
+
 export async function getSeries(env: Env, range: Range): Promise<SeriesResult> {
   const tzOffset = await getTzOffsetMinutes(env);
   const cfg = RANGES[range];
   const mod = tzMod(tzOffset);
   const hours = cfg.bucketMinutes / 60;
 
-  const selects = AVG_METRICS
-    .map((m) => `ROUND(AVG(${m}), 3) AS ${m}, MIN(${m}) AS ${m}_min, MAX(${m}) AS ${m}_max`)
-    .join(', ');
+  // Only the averaged values are plotted. MIN/MAX used to be computed for every
+  // metric but nothing consumed them, so they are gone: the query is already a
+  // full scan of the range and year/month are the expensive cases.
+  const selects = AVG_METRICS.map((m) => `ROUND(AVG(${m}), 3) AS ${m}`).join(', ');
   const sql = `
     SELECT ${bucketExpr(cfg.bucket, mod)} AS bucket,
       ${selects},
@@ -122,8 +150,6 @@ export async function getSeries(env: Env, range: Range): Promise<SeriesResult> {
       };
       for (const m of AVG_METRICS) {
         point[m] = num(r[m]);
-        point[`${m}_min`] = num(r[`${m}_min`]);
-        point[`${m}_max`] = num(r[`${m}_max`]);
       }
       point.precip_mm = num(r.precip_mm);
       point.precip_rate = num(r.precip_rate);
@@ -131,12 +157,19 @@ export async function getSeries(env: Env, range: Range): Promise<SeriesResult> {
       point.wind_dir = num(r.wind_dir);
       return point;
     });
+  withDerivedCloud(points, cfg, env);
 
   return { range, bucketMinutes: cfg.bucketMinutes, tzOffset, points };
 }
 
 export interface LatestResult {
   latest: (ObsRow & { tsEpoch: number }) | null;
+  /**
+   * Cloud cover for the newest observation, modelled from its solar irradiance
+   * against the instantaneous clear-sky value (a single 1-minute sample needs no
+   * window averaging). Null at night or when the irradiance reading is missing.
+   */
+  cloudCoverDerived: number | null;
   firstTs: string | null;
   lastIngest: string | null;
   lastRowWritten: string | null;
@@ -147,24 +180,44 @@ export interface LatestResult {
 
 export async function getLatest(env: Env): Promise<LatestResult> {
   const tzOffset = await getTzOffsetMinutes(env);
-  const [latest, bounds, ingest] = await env.DB.batch([
+  // The row count and last-write timestamp are maintained by runIngest/triggers
+  // instead of being recalculated here: /api/latest is polled every few minutes,
+  // and COUNT(*)/MAX(created_at) scan the whole table, which dominates D1 reads.
+  const [latest, first, bookkeeping] = await env.DB.batch([
     env.DB.prepare('SELECT * FROM observations ORDER BY ts DESC LIMIT 1'),
-    env.DB.prepare('SELECT MIN(ts) AS firstTs, MAX(created_at) AS lastRowWritten, COUNT(*) AS count FROM observations'),
-    env.DB.prepare("SELECT value FROM settings WHERE key = 'last_ingest'"),
+    env.DB.prepare('SELECT ts FROM observations ORDER BY ts ASC LIMIT 1'),
+    env.DB.prepare(
+      "SELECT key, value FROM settings WHERE key IN ('last_ingest', 'last_row_written', 'obs_rows')",
+    ),
   ]);
   const l = latest.results[0] as ObsRow | undefined;
-  const b = bounds.results[0] as
-    | { firstTs: string | null; lastRowWritten: string | null; count: number }
-    | undefined;
+  const firstRow = first.results[0] as { ts?: string } | undefined;
+  const settings: Record<string, string> = {};
+  for (const row of (bookkeeping.results ?? []) as { key: string; value: string }[]) {
+    settings[row.key] = row.value;
+  }
+  let count = Number.parseInt(settings.obs_rows ?? '', 10);
+  if (!Number.isFinite(count)) {
+    // Database created before schema.sql gained the counter/triggers.
+    console.warn('settings.obs_rows is missing; run worker/schema.sql to install the row-count triggers');
+    const fallback = await env.DB.prepare('SELECT COUNT(*) AS count FROM observations').first<{ count?: number }>();
+    count = fallback?.count ?? 0;
+  }
+  const tsEpoch = l ? Date.parse(`${l.ts.replace(' ', 'T')}Z`) : 0;
+  const pos = stationPos(env.WXM_STATION_LAT, env.WXM_STATION_LON);
   return {
-    latest: l ? { ...l, tsEpoch: Date.parse(`${l.ts.replace(' ', 'T')}Z`) } : null,
-    firstTs: b?.firstTs ?? null,
+    latest: l ? { ...l, tsEpoch } : null,
+    cloudCoverDerived:
+      l && pos
+        ? deriveCloudCover(l.solar_irradiance, sampleSkyWindow(tsEpoch - 60_000, 2, pos))
+        : null,
+    firstTs: firstRow?.ts ?? null,
     // settings.last_ingest is what runIngest writes, so it is the single source
-    // of truth for "when did we last talk to WeatherXM". MAX(created_at) only
-    // moves when a row actually lands, which is kept separately for debugging.
-    lastIngest: (ingest.results[0] as { value?: string } | undefined)?.value ?? null,
-    lastRowWritten: b?.lastRowWritten ?? null,
-    count: b?.count ?? 0,
+    // of truth for "when did we last talk to WeatherXM". last_row_written only
+    // moves when an ingest actually wrote rows, which is kept for debugging.
+    lastIngest: settings.last_ingest ?? null,
+    lastRowWritten: settings.last_row_written ?? null,
+    count,
     tzOffset,
     stationId: env.WXM_STATION_ID,
   };

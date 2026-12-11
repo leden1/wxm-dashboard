@@ -12,6 +12,8 @@ export interface ChartDef {
   id: string;
   title: string;
   unit: string;
+  /** Shown next to the title when the series is not a raw measurement. */
+  note?: string;
   series: SeriesDef[];
 }
 
@@ -88,6 +90,9 @@ export const CHARTS: ChartDef[] = [
     id: 'cloud',
     title: 'Cloud cover',
     unit: '%',
-    series: [{ key: 'cloud_cover', name: 'Cloud cover', type: 'line', color: PALETTE.cloud, area: true, smooth: true }],
+    note: 'derived from solar irradiance — WeatherXM does not report cloud cover',
+    series: [
+      { key: 'cloud_cover_derived', name: 'Cloud cover', type: 'line', color: PALETTE.cloud, area: true, smooth: true },
+    ],
   },
 ];

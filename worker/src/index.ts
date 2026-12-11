@@ -1,6 +1,7 @@
 import { getLatest, getSeries, isRange } from './queries';
 import type { Range } from './queries';
 import { runIngest, getSettings, setSetting } from './ingest';
+import { stationPos } from './solar';
 import type { Env } from './types';
 
 /** Cron runs hourly, so anything older than this means ingestion is broken. */
@@ -23,7 +24,7 @@ function minutesAgo(ts: string | null | undefined): number | null {
   return Number.isFinite(ms) ? (Date.now() - ms) / 60_000 : null;
 }
 
-async function handleHealth(env: Env): Promise<Response> {
+async function healthData(env: Env) {
   const s = await getSettings(env, [
     'last_ingest',
     'last_ingest_trigger',
@@ -48,11 +49,17 @@ async function handleHealth(env: Env): Promise<Response> {
     errors.push(`newest observation is ${Math.round(dataAge)} min old`);
   }
 
-  return json({
+  return {
     ok: errors.length === 0,
     now: new Date().toISOString(),
     stationId: env.WXM_STATION_ID,
     station: env.WXM_STATION_NAME ?? null,
+    // Cloud cover is modelled from solar irradiance, which needs the station
+    // position: report the mode so a missing var is visible instead of showing up
+    // as an inexplicably empty chart.
+    cloudCover: stationPos(env.WXM_STATION_LAT, env.WXM_STATION_LON)
+      ? 'derived from solar irradiance'
+      : 'unavailable: set WXM_STATION_LAT and WXM_STATION_LON',
     rows: data.count,
     lastObs: data.latest?.ts ?? null,
     lastObsAgeMinutes: dataAge === null ? null : Math.round(dataAge),
@@ -62,7 +69,7 @@ async function handleHealth(env: Env): Promise<Response> {
     lastIngestOk: s.last_ingest_ok,
     historyNextDay: s.history_next_day,
     errors,
-  });
+  };
 }
 
 /** Bearer-token check for the admin routes. */
@@ -78,20 +85,55 @@ function authorized(req: Request, env: Env): boolean {
   return diff === 0;
 }
 
+/**
+ * Shared response cache. `/api/series?range=year|month` aggregates a large slice
+ * of the archive and `/api/latest` is polled continuously, so a short edge cache
+ * removes most repeat work (and D1 rows read). Only GET responses are cached;
+ * admin routes never come through here and stay uncached.
+ */
+const SERIES_CACHE_SECONDS = 300;
+const LIVE_CACHE_SECONDS = 60;
+
+async function cachedJson(
+  req: Request,
+  ctx: ExecutionContext,
+  ttlSeconds: number,
+  build: () => Promise<unknown>,
+): Promise<Response> {
+  if (req.method !== 'GET') return json(await build());
+  const cache = caches.default;
+  const key = new Request(req.url, { method: 'GET' });
+  const hit = await cache.match(key);
+  if (hit) {
+    const copy = new Response(hit.body, hit);
+    copy.headers.set('x-cache', 'HIT');
+    return copy;
+  }
+  const res = json(await build());
+  res.headers.set('cache-control', `public, max-age=${ttlSeconds}`);
+  res.headers.set('x-cache', 'MISS');
+  ctx.waitUntil(cache.put(key, res.clone()));
+  return res;
+}
+
 export default {
-  async fetch(req: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
+  async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
     const p = url.pathname;
 
     if (p.startsWith('/api/')) {
       try {
-        if (p === '/api/health') return await handleHealth(env);
-        if (p === '/api/latest') return json(await getLatest(env));
+        if (p === '/api/health') {
+          return await cachedJson(req, ctx, LIVE_CACHE_SECONDS, () => healthData(env));
+        }
+        if (p === '/api/latest') {
+          return await cachedJson(req, ctx, LIVE_CACHE_SECONDS, () => getLatest(env));
+        }
 
         if (p === '/api/series') {
           const range = url.searchParams.get('range') ?? 'week';
           if (!isRange(range)) return json({ error: `invalid range: ${range}` }, 400);
-          return json(await getSeries(env, range));
+          return await cachedJson(req, ctx, SERIES_CACHE_SECONDS, () => getSeries(env, range));
         }
 
         if (p.startsWith('/api/admin/')) {

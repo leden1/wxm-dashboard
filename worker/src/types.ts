@@ -9,6 +9,12 @@ export interface Env {
   WXM_STATION_NAME?: string;
   /** Station offset from UTC in minutes, for local-midnight bucketing. */
   WXM_TZ_OFFSET?: string;
+  /**
+   * Station lat/lon as text, needed to model clear-sky irradiance for the
+   * derived cloud cover. Values from `GET /api/stations` (`lat`, `lon`).
+   */
+  WXM_STATION_LAT?: string;
+  WXM_STATION_LON?: string;
   /** Override for tests/mocks. */
   WXM_API_BASE?: string;
   /** Secret bearer token for /api/admin/*. */

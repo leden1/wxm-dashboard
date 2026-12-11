@@ -37,6 +37,12 @@ export interface RawObs {
 
 export interface LatestResult {
   latest: RawObs | null;
+  /**
+   * Modelled by the Worker from the newest observation's solar irradiance; null
+   * at night. `latest.cloud_cover` itself is always null because the WeatherXM
+   * Pro API does not report cloud cover.
+   */
+  cloudCoverDerived: number | null;
   firstTs: string | null;
   lastIngest: string | null;
   lastRowWritten?: string | null;
