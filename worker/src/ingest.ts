@@ -181,6 +181,17 @@ function utcDay(d: Date): string {
   return d.toISOString().slice(0, 10);
 }
 
+/**
+ * The history endpoint's day window is in *station-local* time, not UTC. Using
+ * UTC here shifts the window by the offset: east of UTC the oldest allowed day
+ * moves out of range near midnight (400 "Requested day is over limit"), west of
+ * UTC the window is off by a whole day. `tz_offset` is the same value the query
+ * layer uses to bucket timestamps.
+ */
+function stationDay(d: Date, offsetMinutes: number): string {
+  return utcDay(new Date(d.getTime() + offsetMinutes * 60_000));
+}
+
 function shiftDay(day: string, days: number): string {
   const d = new Date(`${day}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + days);
@@ -320,7 +331,11 @@ export interface IngestReport {
   fetched: number;
   written: number;
   historyNextDay: string;
-  /** null = caught up; otherwise why filling stopped. */
+  /**
+   * null = caught up (nothing left inside the window); otherwise why filling
+   * stopped: 'max-days' (day cap reached, more days remain — call again),
+   * 'not-published' (404 at the boundary; retry next run) or 'error'.
+   */
   stoppedReason: string | null;
   errors: string[];
 }
@@ -337,21 +352,29 @@ export interface IngestReport {
 export async function runIngest(env: Env, maxDays = 1, trigger: 'cron' | 'manual' = 'cron'): Promise<IngestReport> {
   const station = requireStation(env);
   const now = new Date();
-  const today = utcDay(now);
+  // History days are station-local; the pointer stored in `history_next_day` is
+  // therefore a local date, which is what the API expects in start=/end=.
+  const tzRaw = (await getSetting(env, 'tz_offset')) ?? env.WXM_TZ_OFFSET ?? '0';
+  const tzParsed = Number.parseInt(tzRaw, 10);
+  const tzOffset = Number.isFinite(tzParsed) ? tzParsed : 0;
+  const today = stationDay(now, tzOffset);
   const yesterday = shiftDay(today, -1);
 
   const latest = await fetchLatest(env);
   const latestWritten = latest.row ? await insertRows(env, [latest.row]) : 0;
 
   const oldestAvailable = shiftDay(today, -(HISTORY_WINDOW_DAYS - 1));
-  let nextDay = await getSetting(env, 'history_next_day');
-  if (!nextDay) {
+  const storedNextDay = await getSetting(env, 'history_next_day');
+  let nextDay: string;
+  if (!storedNextDay) {
     nextDay = shiftDay(today, -INITIAL_FILL_DAYS);
-  } else if (nextDay < oldestAvailable) {
+  } else if (storedNextDay < oldestAvailable) {
     // An outage longer than the plan's history window leaves an unrecoverable
     // gap: skip ahead instead of retrying days that can never answer.
-    console.warn(`history gap: ${nextDay} is outside the ${HISTORY_WINDOW_DAYS} day window, skipping to ${oldestAvailable}`);
+    console.warn(`history gap: ${storedNextDay} is outside the ${HISTORY_WINDOW_DAYS} day window, skipping to ${oldestAvailable}`);
     nextDay = oldestAvailable;
+  } else {
+    nextDay = storedNextDay;
   }
 
   const days: IngestReport['days'] = [];
@@ -361,10 +384,11 @@ export async function runIngest(env: Env, maxDays = 1, trigger: 'cron' | 'manual
   let fetched = latest.row ? 1 : 0;
   let written = latestWritten;
   let stoppedReason: string | null = null;
+  let caughtUp = false;
 
   for (let i = 0; i < maxDays; i++) {
     if (nextDay > yesterday) {
-      stoppedReason = null; // caught up
+      caughtUp = true;
       break;
     }
     const d = await fetchDay(env, station, nextDay);
@@ -374,13 +398,36 @@ export async function runIngest(env: Env, maxDays = 1, trigger: 'cron' | 'manual
     written += dayWritten;
 
     if (d.error) {
+      // "Requested day is over limit" means the day has fallen outside the
+      // rolling window, so retrying it every run can never succeed and would
+      // burn the API quota while pinning health red. Skip past it instead.
+      if (d.status === 400 && /over limit/i.test(d.error)) {
+        const advanced = nextDay < oldestAvailable ? oldestAvailable : shiftDay(nextDay, 1);
+        console.warn(`history ${nextDay} is outside the API window; skipping to ${advanced}`);
+        nextDay = advanced;
+        continue;
+      }
+      // 404 = the day is not published yet (usually today). This is the normal
+      // boundary, so it is not an ingest failure: retry on the next run without
+      // marking health red.
+      if (d.status === 404) {
+        stoppedReason = 'not-published';
+        break;
+      }
       errors.push(`${d.day}: ${d.error}`);
-      // 404 = the day is not published yet (usually today): retry next run.
-      stoppedReason = d.status === 404 ? 'not-published' : 'error';
+      stoppedReason = 'error';
       break;
     }
     nextDay = shiftDay(nextDay, 1);
   }
+
+  // The loop can end without either catching up or setting a reason (e.g. the
+  // day cap was reached with days still outstanding). That must not look the
+  // same as "caught up", or operators stop a backfill too early. Also treat the
+  // "fetched the last outstanding day" case as caught up, since the loop exits
+  // on the day cap before it can re-check the pointer.
+  if (nextDay > yesterday) caughtUp = true;
+  if (!caughtUp && stoppedReason === null) stoppedReason = 'max-days';
 
   await setSetting(env, 'history_next_day', nextDay);
   await setSetting(env, 'last_ingest', now.toISOString());
