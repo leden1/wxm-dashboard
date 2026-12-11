@@ -113,16 +113,18 @@ running `npx vite --port 5199` and pointing Chromium at it gives the real (unmin
 
 ## Next steps (in this order)
 
-1. **Cloud cover panel is permanently empty** — the Pro API `/latest` and `/history` responses contain no
-   cloud-cover field, so that card and the `Cloud cover (%)` chart render `– %` forever. Drop them (or
-   hide the chart) unless a derived value (e.g. from `solar_irradiance`) is wanted.
-2. **P2 chart/aggregation work** (explicitly out of scope so far):
-   * `queries.ts` computes `*_min` / `*_max` that the UI never uses — surface them (min/max bands)
-     or drop them.
-   * Precipitation mixes `mm` (daily buckets) with `mm/h` (`precip_rate`) — needs a dual axis or a
-     single unit in `web/src/App.tsx` / `web/src/metrics.ts`.
-   * `web/src/TimeChart.tsx` disposes and re-inits ECharts on every update — use `setOption`.
-   * `/api/series` sends `cache-control: no-store`; short-TTL caching would cut Worker/D1 traffic.
+1. **Done since this handoff** — cloud cover is now derived from `solar_irradiance`
+   (`cloud_cover_derived`, with a real API value winning if one ever appears);
+   unused `*_min`/`*_max` were dropped; precipitation is stored as per-row mm and
+   accumulated client-side; `TimeChart` reuses one ECharts instance and uses a
+   time axis with explicit gaps; `/api/latest` and `/api/series` are cached;
+   history uses station-local dates and skips days the API reports as over-limit.
+2. **P2 remaining**:
+   * A daily/hourly rollup table would make `range=year|month` cheap on a cache
+     miss (the 300 s Cache API TTL hides the full scan today).
+   * Bucketing uses one fixed `tz_offset`, so DST transitions shift local
+     buckets by an hour for part of the year; store per-observation offsets or
+     use an IANA zone for exactness.
 3. Optional hardening: tests + CI (nothing is automated today), `LICENSE`, a git remote.
 4. `wrangler` 4.166.0 → 4.173.1 is available; upgrade only if something is needed from it.
 

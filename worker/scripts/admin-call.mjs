@@ -16,8 +16,14 @@ function token() {
   if (process.env.ADMIN_TOKEN) return process.env.ADMIN_TOKEN;
   try {
     const vars = readFileSync(join(here, '..', '.dev.vars'), 'utf8');
-    const line = vars.split('\n').find((l) => l.trim().startsWith('ADMIN_TOKEN='));
-    return line ? line.split('=').slice(1).join('=').trim().replace(/^["']|["']$/g, '') : undefined;
+    for (const raw of vars.split('\n')) {
+      const line = raw.trim().replace(/^export\s+/, '');
+      if (line.startsWith('#') || !line.includes('=')) continue;
+      const i = line.indexOf('=');
+      if (line.slice(0, i).trim() !== 'ADMIN_TOKEN') continue;
+      return line.slice(i + 1).trim().replace(/^["']|["']$/g, '');
+    }
+    return undefined;
   } catch {
     return undefined;
   }
@@ -30,7 +36,7 @@ if (action !== 'ingest' && action !== 'backfill') {
 }
 const auth = token();
 if (!auth) {
-  console.error('ADMIN_TOKEN is not set (env or worker/.dev.vars) - the worker answers 403 without it.');
+  console.error('ADMIN_TOKEN is not set (env or worker/.dev.vars) - the worker answers 401 without a valid token.');
   process.exit(2);
 }
 

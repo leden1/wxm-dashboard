@@ -19,8 +19,10 @@ wxm/
   - `GET /api/stations/{deviceId}/history?start=YYYY-MM-DD&end=YYYY-MM-DD` —
     at most **one day** per run, walking a `history_next_day` pointer stored in
     `settings`, so complete days are filled in at 1-minute resolution.
-- `INSERT OR IGNORE` on the timestamp primary key makes re-pulls free of
-  duplicates, which is what makes catch-up after an outage safe.
+- Upsert (`ON CONFLICT(ts) DO UPDATE SET col = COALESCE(excluded.col, col)`)
+  on the timestamp primary key makes re-pulls free of duplicates and lets a
+  sparse `/latest` row be completed by the later 1-minute history row. This is
+  what makes catch-up after an outage safe.
 - The Pro API key stays server-side (secret); the site only calls `/api/*`.
 - WeatherXM only serves a **rolling ~7 day** history window, so this app is the
   archive: everything older than that lives in D1, and gaps left by a longer
@@ -33,7 +35,7 @@ wxm/
 | History params | `start` **and** `end` are both required and **inclusive**; `from`/`to` are rejected. |
 | Response shape | Array of per-day wrappers: `{ date, health, location, observations: [...] }` (~400 KB and ~1440 observations per day). |
 | Resolution | **1 minute** per observation. |
-| Same day | `start`/`end` in today's date answers `404 Data not found`; a day is only served once complete. The code waits 1 h past midnight UTC before pulling it. |
+| Same day | `start`/`end` in today's date answers `404 Data not found`; a day is only served once complete. The code only asks for days up to station-local *yesterday*. |
 | Older than ~7 days | `400 Requested day is over limit` on the Pro Personal plan. |
 | Quota | ~1000 calls/station/month → an hourly cron (≤2 calls/run) fits at ~720/month; a 5-minute cron would exhaust the quota in days. |
 
@@ -72,8 +74,10 @@ npx wrangler deploy                 # must print: schedule: 0 * * * *
 npm run backfill -- 6               # fill the available history window
 npx wrangler tail                   # watch the hourly ingest log lines
 ```
-`npm run backfill` is capped at 3 days per invocation (each history day is a
-~400 KB fetch), so repeat it until `stoppedReason` is `null`.
+`npm run backfill` fills at most 6 history days per invocation (default 3; each
+history day is a ~400 KB fetch), so repeat it until `stoppedReason` is `null`.
+A non-null `stoppedReason` means more days remain (`max-days`), the boundary day
+is not published yet (`not-published`), or a real error occurred.
 
 ## API
 | Route | Purpose |
@@ -82,7 +86,7 @@ npx wrangler tail                   # watch the hourly ingest log lines
 | `GET /api/latest` | newest observation, row count, `lastIngest`, `lastRowWritten` |
 | `GET /api/health` | `ok` is derived from data staleness (≤120 min), plus `lastObs`, `lastIngestAt`, `historyNextDay` |
 | `POST /api/admin/ingest` | one cron run now (Bearer `ADMIN_TOKEN`) |
-| `POST /api/admin/backfill?days=N` | fill whole days, oldest-first, 3 per call |
+| `POST /api/admin/backfill?days=N` | fill whole days, oldest-first; default 3, max 6 per call |
 
 `/api/health` deliberately reports `ok:false` while the station feed is stale —
 a Worker that keeps firing its cron but cannot reach WeatherXM is not healthy.

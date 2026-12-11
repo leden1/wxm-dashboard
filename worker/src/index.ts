@@ -73,16 +73,47 @@ async function healthData(env: Env) {
 }
 
 /** Bearer-token check for the admin routes. */
-function authorized(req: Request, env: Env): boolean {
+async function authorized(req: Request, env: Env): Promise<boolean> {
   const token = env.ADMIN_TOKEN;
   if (!token) return false; // admin disabled until a token is configured
   const header = req.headers.get('authorization') ?? '';
   const candidate = header.startsWith('Bearer ') ? header.slice(7) : (req.headers.get('x-admin-token') ?? '');
-  if (!candidate || candidate.length !== token.length) return false;
-  // compare without an early exit so the token cannot be probed by timing
-  let diff = 0;
-  for (let i = 0; i < token.length; i++) diff |= candidate.charCodeAt(i) ^ token.charCodeAt(i);
-  return diff === 0;
+  if (!candidate) return false;
+  // Compare fixed-length digests in constant time so neither an early exit nor
+  // a length mismatch reveals any information about the token.
+  const enc = new TextEncoder();
+  const [a, b] = await Promise.all([
+    crypto.subtle.digest('SHA-256', enc.encode(candidate)),
+    crypto.subtle.digest('SHA-256', enc.encode(token)),
+  ]);
+  return crypto.subtle.timingSafeEqual(a, b);
+}
+
+/**
+ * Record a crash in `settings` so /api/health reports it, then rethrow. Used by
+ * both the cron and the admin routes; previously only the cron path recorded
+ * failures, so a crash during a manual ingest left health looking healthy.
+ */
+async function runIngestSafe(
+  env: Env,
+  maxDays: number,
+  trigger: 'cron' | 'manual',
+): Promise<Awaited<ReturnType<typeof runIngest>>> {
+  try {
+    return await runIngest(env, maxDays, trigger);
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    console.error(`[ingest:${trigger}] CRASHED: ${message}`, e instanceof Error ? e.stack : '');
+    try {
+      await setSetting(env, 'last_ingest', new Date().toISOString());
+      await setSetting(env, 'last_ingest_trigger', trigger);
+      await setSetting(env, 'last_ingest_ok', '0');
+      await setSetting(env, 'last_ingest_error', `crash: ${message}`.slice(0, 500));
+    } catch {
+      console.error(`[ingest:${trigger}] could not record the failure in settings`);
+    }
+    throw e;
+  }
 }
 
 /**
@@ -138,11 +169,11 @@ export default {
 
         if (p.startsWith('/api/admin/')) {
           if (req.method !== 'POST') return json({ error: 'use POST' }, 405);
-          if (!authorized(req, env)) return json({ error: 'unauthorized' }, 401);
-          if (p === '/api/admin/ingest') return json(await runIngest(env, 1, 'manual'));
+          if (!(await authorized(req, env))) return json({ error: 'unauthorized' }, 401);
+          if (p === '/api/admin/ingest') return json(await runIngestSafe(env, 1, 'manual'));
           if (p === '/api/admin/backfill') {
             const days = Math.min(Math.max(Number.parseInt(url.searchParams.get('days') ?? '3', 10) || 3, 1), 6);
-            return json(await runIngest(env, days, 'manual'));
+            return json(await runIngestSafe(env, days, 'manual'));
           }
           return json({ error: 'not found' }, 404);
         }
@@ -160,7 +191,7 @@ export default {
 
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(
-      runIngest(env, 1, 'cron')
+      runIngestSafe(env, 1, 'cron')
         .then((report) => {
           if (!report.ok) {
             console.error(`[cron] INGEST FAILED: ${report.errors.join('; ')}`);
@@ -170,18 +201,8 @@ export default {
             `[cron] ok written=${report.written} days=${report.days.map((d) => `${d.day}:${d.written}`).join(',') || '-'}`,
           );
         })
-        .catch(async (e: unknown) => {
-          // Config/DB faults must be visible to /api/health, not only in logs.
-          const message = e instanceof Error ? e.message : String(e);
-          console.error(`[cron] INGEST CRASHED: ${message}`, e instanceof Error ? e.stack : '');
-          try {
-            await setSetting(env, 'last_ingest', new Date().toISOString());
-            await setSetting(env, 'last_ingest_trigger', 'cron');
-            await setSetting(env, 'last_ingest_ok', '0');
-            await setSetting(env, 'last_ingest_error', `crash: ${message}`.slice(0, 500));
-          } catch {
-            console.error('[cron] could not record the failure in settings');
-          }
+        .catch(() => {
+          // runIngestSafe already logged the crash and recorded it in settings.
         }),
     );
   },

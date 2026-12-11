@@ -259,6 +259,8 @@ async function proFetch(env: Env, path: string): Promise<ProResponse> {
   try {
     res = await fetch(`${apiBase(env)}${path}`, {
       headers: { 'X-API-Key': key, Accept: 'application/json' },
+      // A hung upstream must not stall a cron run until the Worker is killed.
+      signal: AbortSignal.timeout(15_000),
     });
   } catch (e) {
     return { status: 0, ok: false, json: null, bodyHint: e instanceof Error ? e.message : String(e) };
