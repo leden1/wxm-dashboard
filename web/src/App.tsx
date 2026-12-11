@@ -10,7 +10,11 @@ const RANGES: { id: Range; label: string }[] = [
   { id: 'year', label: 'Year' },
 ];
 
-const OFFLINE_AFTER_MS = 30 * 60_000;
+// The cron stores a `/latest` row hourly, so the newest row's age ramps from
+// ~5 to ~65 minutes between runs. Flagging offline after 30 minutes made a
+// healthy station show "offline" about half the time; match the server's
+// 120-minute staleness window instead.
+const OFFLINE_AFTER_MS = 120 * 60_000;
 
 function n(v: number | string | null | undefined): number | null {
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
@@ -133,7 +137,7 @@ export default function App() {
           {latest?.latest && (
             <div className="muted">
               Last reading {fmtTime(latest.latest.tsEpoch, latest.tzOffset)}
-              {latest.lastIngest ? ` · last pull ${latest.lastIngest.slice(5, 16)}` : ''}
+              {latest.lastIngest ? ` · last pull ${latest.lastIngest.slice(5, 16).replace('T', ' ')}` : ''}
             </div>
           )}
         </div>
@@ -202,7 +206,12 @@ export default function App() {
               {c.unit ? <span className="muted"> ({c.unit})</span> : null}
               {c.note ? <span className="chart-note">{c.note}</span> : null}
             </div>
-            <TimeChart def={c} points={points} bucketMinutes={series?.bucketMinutes ?? 5} />
+            <TimeChart
+              def={c}
+              points={points}
+              bucketMinutes={series?.bucketMinutes ?? 5}
+              tzOffset={series?.tzOffset ?? 0}
+            />
           </div>
         ))}
       </section>

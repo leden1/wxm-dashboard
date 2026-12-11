@@ -89,12 +89,12 @@ const AVG_METRICS = [
 ];
 
 /**
- * The Pro API never reports cloud cover, so `cloud_cover` above is null in every
- * bucket. `cloud_cover_derived` is what the UI plots: the bucket's measured mean
- * solar irradiance compared with the clear-sky mean for the *same* window, so the
- * comparison stays honest for 5-minute, hourly and daily buckets alike. The
- * original column is reported untouched — if WeatherXM ever starts sending the
- * field, the API value wins on the client and nothing here has to change.
+ * The Pro API does not currently report cloud cover, so `cloud_cover` above is
+ * usually null in every bucket. `cloud_cover_derived` is what the UI plots: the
+ * bucket's measured mean solar irradiance compared with the clear-sky mean for
+ * the *same* window, so the comparison stays honest for 5-minute, hourly and
+ * daily buckets alike. A real measurement, if the API ever sends one, always
+ * wins over the model.
  */
 function withDerivedCloud(
   points: SeriesPoint[],
@@ -103,6 +103,11 @@ function withDerivedCloud(
 ): void {
   const pos = stationPos(env.WXM_STATION_LAT, env.WXM_STATION_LON);
   for (const p of points) {
+    const measured = num(p.cloud_cover);
+    if (measured !== null) {
+      p.cloud_cover_derived = measured;
+      continue;
+    }
     if (!pos) {
       p.cloud_cover_derived = null;
       continue;
@@ -205,12 +210,13 @@ export async function getLatest(env: Env): Promise<LatestResult> {
   }
   const tsEpoch = l ? Date.parse(`${l.ts.replace(' ', 'T')}Z`) : 0;
   const pos = stationPos(env.WXM_STATION_LAT, env.WXM_STATION_LON);
+  // A real cloud-cover measurement wins over the clear-sky model.
+  const cloudCoverDerived = l
+    ? (l.cloud_cover ?? (pos ? deriveCloudCover(l.solar_irradiance, sampleSkyWindow(tsEpoch - 60_000, 2, pos)) : null))
+    : null;
   return {
     latest: l ? { ...l, tsEpoch } : null,
-    cloudCoverDerived:
-      l && pos
-        ? deriveCloudCover(l.solar_irradiance, sampleSkyWindow(tsEpoch - 60_000, 2, pos))
-        : null,
+    cloudCoverDerived,
     firstTs: firstRow?.ts ?? null,
     // settings.last_ingest is what runIngest writes, so it is the single source
     // of truth for "when did we last talk to WeatherXM". last_row_written only

@@ -71,25 +71,40 @@ function mapLatest(raw: Record<string, unknown>, qod: number | null): ObsFields 
 /**
  * `GET /api/stations/{id}/history` — camelCase fields, station-local timestamp
  * plus `utcOffset`, and the widest set of metrics (1-minute resolution).
+ *
+ * `fallbackUtcOffset` is the per-day wrapper's offset, used when an individual
+ * observation does not carry one.
  */
-function mapHistory(raw: Record<string, unknown>, qod: number | null): ObsFields {
+function mapHistory(
+  raw: Record<string, unknown>,
+  qod: number | null,
+  fallbackUtcOffset: number | null,
+): ObsFields {
+  const rate = num(raw.rainRate);
   return {
-    ts: toIsoUtc(num(raw.utcOffset), str(raw.timestamp)),
+    ts: toIsoUtc(num(raw.utcOffset) ?? fallbackUtcOffset, str(raw.timestamp)),
     temp: num(raw.temperature),
     feels_like: num(raw.feelsLike),
     humidity: num(raw.humidity),
     dew_point: num(raw.dewPoint),
-    pressure: num(raw.stationPressure),
+    pressure: num(raw.pressure ?? raw.stationPressure),
     wind_dir: num(raw.windDirection),
     wind_speed: num(raw.windSpeed),
     wind_gust: num(raw.windGust),
     wind_avg: num(raw.windAverage),
     uv_index: num(raw.uvLevel),
     solar_irradiance: num(raw.solarIrradiance),
-    cloud_cover: num(raw.skyClearness),
-    precip_rate: num(raw.rainRate),
+    // `skyClearness` is not cloud cover (it is an inverse-ish clearness metric),
+    // so only accept an explicitly named cloud-cover field.
+    cloud_cover: num(raw.cloudCover ?? raw.cloud_cover),
+    precip_rate: rate,
     precip_accum: num(raw.rainAccumulation),
-    precip_mm: num(raw.rainHourlyAccumulation ?? raw.rainDailyAccumulation),
+    // Per-row precipitation, not the rolling `rainHourlyAccumulation` /
+    // `rainDailyAccumulation` totals: summing those across 1-minute rows would
+    // multiply rainfall ~60x/~1440x. History is 1-minute resolution, so the mm
+    // in this row is rate (mm/h) / 60. `/latest` rows leave this null and the
+    // query falls back to rate x bucket duration.
+    precip_mm: rate === null ? null : rate / 60,
     condition: str(raw.icon),
     qod,
   };
@@ -288,11 +303,13 @@ async function fetchDay(env: Env, station: string, day: string): Promise<DayFetc
   for (const wrapper of days as {
     observations?: Record<string, unknown>[];
     health?: { data_quality?: { score?: number } };
+    utcOffset?: number | string;
   }[]) {
     const qod = num(wrapper.health?.data_quality?.score);
+    const wrapperOffset = num(wrapper.utcOffset);
     for (const o of wrapper.observations ?? []) {
       try {
-        rows.push(mapHistory(o, qod));
+        rows.push(mapHistory(o, qod, wrapperOffset));
       } catch {
         // skip a malformed observation instead of losing the whole day
       }
