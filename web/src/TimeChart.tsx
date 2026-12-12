@@ -78,6 +78,14 @@ const CHART_COLORS: Record<Theme, ChartColors> = {
   },
 };
 
+/**
+ * Week has ~168 hourly points and Month ~307; on a card that is only a few
+ * pixels per point, so permanent markers merge into a dotted band. Show them
+ * only for sparse ranges (Day/Year). ECharts still highlights the hovered point
+ * when `showSymbol` is false, which is the Month behaviour.
+ */
+const SYMBOL_POINT_LIMIT = 60;
+
 type TooltipParams = Parameters<Exclude<NonNullable<TooltipComponentOption['formatter']>, string>>[0];
 
 function tooltipHtml(
@@ -196,7 +204,7 @@ function buildOption(
       name: s.name,
       type: s.type,
       data: seriesData(points, s.key, bucketMinutes),
-      showSymbol: points.length <= 300,
+      showSymbol: points.length <= SYMBOL_POINT_LIMIT,
       symbolSize: 4,
       smooth: s.smooth,
       connectNulls: false,
