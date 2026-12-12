@@ -313,7 +313,8 @@ body {
 }
 
 @media (min-width: 2200px) {
+  /* 3 x 750px charts + two 12px gaps + 24px page padding each side. */
   .page {
-    max-width: 2400px;
+    max-width: 2322px;
   }
 }
