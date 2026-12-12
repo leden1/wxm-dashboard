@@ -1,7 +1,21 @@
-# Handoff — 2026-12-10 (P0 complete and live in production)
+# Handoff — 2026-12-12 (P0 + P2 + hardening complete)
 
-Scope of this round: **P0 only** — quota-safe cron cadence + a health check that fails
-loudly, proven with real ingestions. Chart/aggregation (P2) work is untouched.
+## Current state
+
+| Thing | State |
+|---|---|
+| Worker | Deployed `d0a8da4e-d059-4b84-b4d4-b0589b39c5d7` from commit `a739dd7`. `npx tsc --noEmit` clean. |
+| Production health | `ok:true`; **17,419 observation rows**; last cron ran with `lastIngestTrigger:"cron"`, `lastIngestOk:"1"`. |
+| Chart ranges | `day` = 5-minute buckets; `week|month|year` read `hourly_rollups` and regroup UTC hours into station-local buckets. `month`/`year` row sums match `observations` exactly. |
+| DST | `WXM_TZ=Europe/Zagreb` (IANA) is used for bucket boundaries and axis labels. The earlier fixed `WXM_TZ_OFFSET` remains only as a fallback; non-whole-hour zones and the 5-minute range use raw rows. Verified in production: daily buckets start at `23:00Z` (local midnight). |
+| Web | Lazy-loads ECharts in a separate chunk (initial JS **153 kB**, gzip 50 kB; was 729 kB). 8 charts render headless with no console/CSP errors. |
+| Hardening | CSP, HSTS, `nosniff`, frame and permissions headers on **every** response (assets too, via `run_worker_first`); chart aria summaries; skip link + focus styles; MIT `LICENSE`. |
+| Tests / CI | `npm test` from the repo root runs 16 Node tests (DST bucketing, chart labels/gaps, solar/cloud model) with no extra dependencies. `.github/workflows/ci.yml` runs typecheck + tests + web build + `wrangler deploy --dry-run`. |
+| Git remote | **None yet.** CI only runs after a remote is added and the repo is pushed. |
+
+---
+
+The sections below are the original P0 handoff, kept as history.
 
 ## State right now
 
@@ -113,19 +127,20 @@ running `npx vite --port 5199` and pointing Chromium at it gives the real (unmin
 
 ## Next steps (in this order)
 
-1. **Done since this handoff** — cloud cover is now derived from `solar_irradiance`
+1. **Done since this handoff** — cloud cover is derived from `solar_irradiance`
    (`cloud_cover_derived`, with a real API value winning if one ever appears);
    unused `*_min`/`*_max` were dropped; precipitation is stored as per-row mm and
    accumulated client-side; `TimeChart` reuses one ECharts instance and uses a
    time axis with explicit gaps; `/api/latest` and `/api/series` are cached;
    history uses station-local dates and skips days the API reports as over-limit;
-   `week|month|year` now read maintained UTC-hour rollups (`hourly_rollups`)
-   instead of scanning the 1-minute archive.
-2. **P2 remaining**:
-   * Bucketing uses one fixed `tz_offset`, so DST transitions shift local
-     buckets by an hour for part of the year; store per-observation offsets or
-     use an IANA zone for exactness.
-3. Optional hardening: tests + CI (nothing is automated today), `LICENSE`, a git remote.
+   `week|month|year` read maintained UTC-hour rollups (`hourly_rollups`).
+2. **P2 remaining — done 2026-12-12**: bucket boundaries and chart labels use the
+   IANA zone in `WXM_TZ`, so DST transitions no longer shift local days by an
+   hour. The raw 5-minute range uses each row's own offset.
+3. **Optional hardening — done 2026-12-12**: dependency-free test suite + CI,
+   MIT `LICENSE`, security headers, lazy ECharts, accessibility pass.
+   Remaining: add a git remote so CI actually runs; optionally add a D1
+   integration test against a local database (current tests cover pure logic).
 4. `wrangler` 4.166.0 → 4.173.1 is available; upgrade only if something is needed from it.
 
 ## Gotchas so we don't lose an hour again
