@@ -291,3 +291,29 @@ body {
     grid-template-columns: 1fr;
   }
 }
+
+/*
+ * Large desktop / 4K: the 1440px cap left most of the screen empty. Widen in
+ * two steps so the grid gains a fourth column and charts grow, rather than
+ * stretching two or three cards across the whole monitor. The cap stays at
+ * 2400px because a full-width 4K chart is very wide and only 240px tall.
+ */
+@media (min-width: 1850px) {
+  .page {
+    max-width: 2000px;
+  }
+
+  .charts {
+    grid-template-columns: repeat(auto-fit, minmax(440px, 1fr));
+  }
+}
+
+@media (min-width: 2200px) {
+  .page {
+    max-width: 2400px;
+  }
+
+  .charts {
+    grid-template-columns: repeat(auto-fit, minmax(520px, 1fr));
+  }
+}
