@@ -10,6 +10,8 @@ export interface SeriesPoint {
 export interface SeriesResult {
   range: Range;
   bucketMinutes: number;
+  /** True UTC instant at which the requested window starts. */
+  periodStart: number;
   /** Offset (minutes) in effect now; fallback when `timeZone` is null. */
   tzOffset: number;
   /** IANA zone for station wall-clock labels across DST, or null. */
@@ -54,7 +56,10 @@ export interface LatestResult {
   tzOffset: number;
   /** IANA zone for station wall-clock labels across DST, or null. */
   timeZone: string | null;
-  stationId: string;
+  /** Friendly station name from config. */
+  station: string | null;
+  /** Broad, non-identifying location from config. */
+  location: string | null;
 }
 
 export async function fetchSeries(range: Range): Promise<SeriesResult> {

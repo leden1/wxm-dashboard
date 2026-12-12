@@ -6,6 +6,13 @@ export type Range = 'day' | 'week' | 'month' | 'year';
 export const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
+/**
+ * Maximum gap between accumulator readings that is still treated as a
+ * continuous interval. The current-day feed only reports accumulation once an
+ * hour, while archived days report it every minute; 65 minutes covers both
+ * without treating a real outage as measurement.
+ */
+const COARSE_GAP_MS = 65 * MINUTE_MS;
 
 export interface SeriesBucket {
   /** True UTC instant of the bucket start (used by the time axis). */
@@ -26,6 +33,12 @@ export interface RollupRow {
 export interface RawSeriesRow {
   ts: string;
   [column: string]: unknown;
+}
+
+/** Accumulator reading used as the baseline for the first in-window delta. */
+export interface AccumSample {
+  tsMs: number;
+  accum: number;
 }
 
 function num(v: unknown): number | null {
@@ -66,7 +79,8 @@ export function wallLabel(localMs: number, bucketMinutes: number, range: Range):
   if (bucketMinutes >= 1440) return md;
   if (range === 'week') return `${pad(d.getUTCDate())} ${hm}`;
   if (bucketMinutes >= 60) return `${md} ${hm}`;
-  return hm;
+  // The day window crosses midnight, so an unqualified HH:MM would appear twice.
+  return d.getUTCHours() === 0 ? `${md} ${hm}` : hm;
 }
 
 interface Acc {
@@ -80,6 +94,7 @@ interface Acc {
   windAny: boolean;
   precipMm: number | null;
   precipMmAny: boolean;
+  precipMmMissing: boolean;
   precipRateSum: number;
   precipRateN: number;
   precipRateMax: number | null;
@@ -97,6 +112,7 @@ function newAcc(firstTs: number, localStart: number): Acc {
     windAny: false,
     precipMm: null,
     precipMmAny: false,
+    precipMmMissing: false,
     precipRateSum: 0,
     precipRateN: 0,
     precipRateMax: null,
@@ -135,18 +151,20 @@ function addPrecipAccum(acc: Acc, accum: number): void {
   acc.precipAccumMax = acc.precipAccumMax === null ? accum : Math.max(acc.precipAccumMax, accum);
 }
 
-function finalize(acc: Acc, ts: number, label: string, widthMs: number): SeriesBucket {
+function finalize(acc: Acc, ts: number, label: string): SeriesBucket {
   const point: SeriesBucket = { ts, label, n: acc.n || null };
   for (const m of AVG_METRICS) {
     const s = acc.sums.get(m);
     point[m] = s && s.count > 0 ? round3(s.sum / s.count) : null;
   }
-  // Prefer the stored per-row mm; otherwise integrate the mean rate over the
-  // bucket (same fallback as the old SQL).
-  point.precip_mm = acc.precipMmAny
-    ? round3(acc.precipMm ?? 0)
-    : acc.precipRateN > 0
-      ? round3((acc.precipRateSum / acc.precipRateN) * (widthMs / HOUR_MS))
+  // Rainfall comes only from the monotonic `precip_accum` counter. Never infer
+  // an amount from an instantaneous rate: a single mm/h sample is not proof that
+  // the same rate lasted for the whole bucket. An unknown interval is reported
+  // as null so the chart shows a gap instead of inventing dry weather.
+  point.precip_mm = acc.precipMmMissing
+    ? null
+    : acc.precipMmAny
+      ? round3(acc.precipMm ?? 0)
       : null;
   point.precip_rate = acc.precipRateMax;
   point.precip_accum = acc.precipAccumMax;
@@ -166,18 +184,32 @@ function finalize(acc: Acc, ts: number, label: string, widthMs: number): SeriesB
  *
  * Callers must only use this for zones whose offsets are whole hours; otherwise
  * a UTC hour can straddle local midnight and cannot be split after aggregation.
+ *
+ * `prev` is the last rollup *before* the requested window. It is only used as the
+ * baseline for the first accumulator delta, so the first in-window hour still
+ * gets an exact rainfall amount.
  */
 export function aggregateRollups(
   rows: RollupRow[],
   station: StationTime,
   bucket: 'hour' | 'day',
   range: Range,
+  prev?: RollupRow | null,
 ): SeriesBucket[] {
   const width = bucket === 'hour' ? HOUR_MS : DAY_MS;
   const groups = new Map<string, Acc>();
-  for (const row of rows) {
-    const hourMs = parseUtc(row.hour);
-    if (hourMs === null) continue;
+  const ordered = rows
+    .map((row) => ({ row, hourMs: parseUtc(row.hour) }))
+    .filter((x): x is { row: RollupRow; hourMs: number } => x.hourMs !== null)
+    .sort((a, b) => a.hourMs - b.hourMs);
+
+  // Rainfall is the increase of the station's monotonic accumulator. `prev`
+  // seeds the delta for the first row; without it that first interval is simply
+  // unknown rather than assumed dry.
+  let prevAccum = prev ? num(prev.precip_accum_max) : null;
+  let prevHour = prev ? parseUtc(prev.hour) : null;
+
+  for (const { row, hourMs } of ordered) {
     const offset = offsetMinutesAt(station, hourMs);
     const localMs = hourMs + offset * MINUTE_MS;
     const localBucket = Math.floor(localMs / width) * width;
@@ -197,17 +229,34 @@ export function aggregateRollups(
     const windSin = num(row.wind_sin_sum);
     const windCos = num(row.wind_cos_sum);
     if (windSin !== null && windCos !== null) addWind(acc, windSin, windCos);
-    const mm = num(row.precip_mm_sum);
-    if (mm !== null) {
-      acc.precipMmAny = true;
-      acc.precipMm = (acc.precipMm ?? 0) + mm;
-    }
     const rateSum = num(row.precip_rate_sum);
     const rateN = num(row.precip_rate_n);
     if (rateSum !== null && rateN !== null) addPrecipRate(acc, rateSum, rateN);
     bumpRateMax(acc, num(row.precip_rate_max));
     const accumMax = num(row.precip_accum_max);
     if (accumMax !== null) addPrecipAccum(acc, accumMax);
+
+    let rain: number | null = null;
+    if (accumMax !== null) {
+      if (prevAccum !== null && prevHour !== null) {
+        const gap = hourMs - prevHour;
+        if (gap > 0 && gap <= HOUR_MS * 1.5 && accumMax >= prevAccum) {
+          rain = accumMax - prevAccum;
+        } else {
+          // A hole in the accumulator or a counter reset makes this interval's
+          // rainfall unknown: show a gap instead of inventing an amount.
+          acc.precipMmMissing = true;
+        }
+      }
+      prevAccum = accumMax;
+      prevHour = hourMs;
+    } else {
+      acc.precipMmMissing = true;
+    }
+    if (rain !== null) {
+      acc.precipMmAny = true;
+      acc.precipMm = (acc.precipMm ?? 0) + rain;
+    }
   }
   return [...groups.values()]
     .sort((a, b) => a.firstTs - b.firstTs)
@@ -216,35 +265,47 @@ export function aggregateRollups(
       // later (the sparse-history case); the offset is the one in effect then.
       const offset = offsetMinutesAt(station, acc.firstTs);
       const ts = acc.localStart - offset * MINUTE_MS;
-      return finalize(acc, ts, wallLabel(acc.localStart, width / MINUTE_MS, range), width);
+      return finalize(acc, ts, wallLabel(acc.localStart, width / MINUTE_MS, range));
     });
 }
 
 /**
- * Aggregate raw 1-minute rows into local buckets (used for the 5-minute `day`
- * range). Each row is placed with the offset at its own instant, so a DST
- * transition inside the window is handled exactly.
+ * Aggregate raw rows into local buckets (used for the trailing-24h `day` range).
+ * Each row is placed with the offset at its own instant, so a DST transition
+ * inside the window is handled exactly.
+ *
+ * Rain is the increase between consecutive accumulator readings. Archived days
+ * provide one reading per minute, but the current day reports it only hourly;
+ * each delta is attributed to the bucket containing the later reading, and the
+ * buckets in between are marked as covered (zero, not missing). A gap longer
+ * than `COARSE_GAP_MS` is reported as missing so the chart breaks the line.
  */
 export function aggregateRaw(
   rows: RawSeriesRow[],
   station: StationTime,
   bucketMinutes: number,
   range: Range,
+  prev?: AccumSample | null,
 ): SeriesBucket[] {
   const width = bucketMinutes * MINUTE_MS;
   const groups = new Map<string, Acc>();
-  for (const row of rows) {
-    const ts = typeof row.ts === 'string' ? row.ts : '';
-    const tsMs = parseUtc(ts);
-    if (tsMs === null) continue;
+  const ordered = rows
+    .map((row) => ({ row, tsMs: parseUtc(typeof row.ts === 'string' ? row.ts : '') }))
+    .filter((x): x is { row: RawSeriesRow; tsMs: number } => x.tsMs !== null)
+    .sort((a, b) => a.tsMs - b.tsMs);
+
+  const bucketFor = (tsMs: number): { key: string; bucketTs: number; localStart: number } => {
     const offset = offsetMinutesAt(station, tsMs);
     const localMs = tsMs + offset * MINUTE_MS;
     const localBucket = Math.floor(localMs / width) * width;
-    const bucketTs = localBucket - offset * MINUTE_MS;
-    const key = String(bucketTs);
+    return { key: String(localBucket - offset * MINUTE_MS), bucketTs: localBucket - offset * MINUTE_MS, localStart: localBucket };
+  };
+
+  for (const { row, tsMs } of ordered) {
+    const { key, bucketTs, localStart } = bucketFor(tsMs);
     let acc = groups.get(key);
     if (!acc) {
-      acc = newAcc(bucketTs, localBucket);
+      acc = newAcc(bucketTs, localStart);
       groups.set(key, acc);
     }
     acc.n += 1;
@@ -257,11 +318,6 @@ export function aggregateRaw(
       const rad = (windDir * Math.PI) / 180;
       addWind(acc, Math.sin(rad), Math.cos(rad));
     }
-    const mm = num(row.precip_mm);
-    if (mm !== null) {
-      acc.precipMmAny = true;
-      acc.precipMm = (acc.precipMm ?? 0) + mm;
-    }
     const rate = num(row.precip_rate);
     if (rate !== null) {
       addPrecipRate(acc, rate, 1);
@@ -270,11 +326,43 @@ export function aggregateRaw(
     const accum = num(row.precip_accum);
     if (accum !== null) addPrecipAccum(acc, accum);
   }
-  return [...groups.values()]
-    .sort((a, b) => a.firstTs - b.firstTs)
-    .map((acc) => {
-      const offset = offsetMinutesAt(station, acc.firstTs);
-      const ts = acc.localStart - offset * MINUTE_MS;
-      return finalize(acc, ts, wallLabel(acc.localStart, bucketMinutes, range), width);
-    });
+
+  const orderedBuckets = [...groups.entries()].sort((a, b) => a[1].firstTs - b[1].firstTs);
+  const indexByKey = new Map(orderedBuckets.map(([key], i) => [key, i]));
+  const rainByBucket = new Map<number, number>();
+  const covered = new Set<number>();
+  const gaps = new Set<number>();
+
+  let prevSample = prev ?? null;
+  for (const { row, tsMs } of ordered) {
+    const accum = num(row.precip_accum);
+    if (accum === null) continue;
+    if (prevSample !== null) {
+      const endIdx = indexByKey.get(bucketFor(tsMs).key);
+      if (endIdx !== undefined) {
+        const startKey = bucketFor(prevSample.tsMs).key;
+        const startIdx = indexByKey.get(startKey) ?? -1;
+        const gapMs = tsMs - prevSample.tsMs;
+        const from = Math.max(0, startIdx + 1);
+        if (gapMs > 0 && gapMs <= COARSE_GAP_MS && accum >= prevSample.accum) {
+          rainByBucket.set(endIdx, (rainByBucket.get(endIdx) ?? 0) + (accum - prevSample.accum));
+          for (let i = from; i < endIdx; i++) covered.add(i);
+        } else {
+          for (let i = from; i <= endIdx; i++) gaps.add(i);
+        }
+      }
+    }
+    prevSample = { tsMs, accum };
+  }
+
+  return orderedBuckets.map(([, acc], i) => {
+    const offset = offsetMinutesAt(station, acc.firstTs);
+    const ts = acc.localStart - offset * MINUTE_MS;
+    const point = finalize(acc, ts, wallLabel(acc.localStart, bucketMinutes, range));
+    if (gaps.has(i)) point.precip_mm = null;
+    else if (rainByBucket.has(i)) point.precip_mm = round3(rainByBucket.get(i) ?? 0);
+    else if (covered.has(i)) point.precip_mm = 0;
+    else point.precip_mm = null;
+    return point;
+  });
 }

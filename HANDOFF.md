@@ -1,21 +1,47 @@
-# Handoff — 2026-12-12 (P0 + P2 + hardening complete)
+# Handoff — 2026-12-12 (external review follow-up)
 
 ## Current state
 
 | Thing | State |
 |---|---|
-| Worker | Deployed `d0a8da4e-d059-4b84-b4d4-b0589b39c5d7` from commit `a739dd7`. `npx tsc --noEmit` clean. |
-| Production health | `ok:true`; **17,419 observation rows**; last cron ran with `lastIngestTrigger:"cron"`, `lastIngestOk:"1"`. |
-| Chart ranges | `day` = 5-minute buckets; `week|month|year` read `hourly_rollups` and regroup UTC hours into station-local buckets. `month`/`year` row sums match `observations` exactly. |
-| DST | `WXM_TZ=Europe/Zagreb` (IANA) is used for bucket boundaries and axis labels. The earlier fixed `WXM_TZ_OFFSET` remains only as a fallback; non-whole-hour zones and the 5-minute range use raw rows. Verified in production: daily buckets start at `23:00Z` (local midnight). |
-| Web | Lazy-loads ECharts in a separate chunk (initial JS **153 kB**, gzip 50 kB; was 729 kB). 8 charts render headless with no console/CSP errors. |
-| Hardening | CSP, HSTS, `nosniff`, frame and permissions headers on **every** response (assets too, via `run_worker_first`); chart aria summaries; skip link + focus styles; MIT `LICENSE`. |
-| Tests / CI | `npm test` from the repo root runs 16 Node tests (DST bucketing, chart labels/gaps, solar/cloud model) with no extra dependencies. `.github/workflows/ci.yml` runs typecheck + tests + web build + `wrangler deploy --dry-run`. |
-| Git remote | **None yet.** CI only runs after a remote is added and the repo is pushed. |
+| Worker | Deployed `bac16e0c-354d-4d6a-8adc-b6804bacec11`. `npm test` 22/22, both typechecks clean, web build clean. |
+| Production health | `ok:true`; **17,423 observation rows**; `station:"Beautiful Stone Water"`, `location:"Croatia"`; no `stationId` exposed. |
+| Chart ranges | `day` = trailing **24 h**, hourly buckets (the current day is only sampled hourly). `week|month|year` read `hourly_rollups` and regroup UTC hours into station-local buckets. |
+| Rainfall | Derived only from accumulator deltas (`MAX(precip_accum) − MIN(...)` / adjacent readings). Missing intervals return `precip_mm:null`, which the chart renders as a gap. Production week/month now total **14.73 mm**, matching the accumulator rise; it used to show 35.57 mm from summing instantaneous rates. |
+| Day labels | The 24-hour window is hourly, so adjacent `HH:MM` ticks are distinct; server-side 5-minute labels still add `MM-DD` at local midnight if that bucket size returns. Tooltips use full `YYYY-MM-DD HH:MM` station time. |
+| Charts refresh | `/api/series` is re-fetched every 5 minutes (same as `/api/latest`), and the page shows “Charts updated HH:MM”. Previously charts only loaded on range change. |
+| Partial history | Month/Year show “Partial …: archive starts YYYY-MM-DD” because collection began 2026-11-30, while the range starts earlier. |
+| Privacy | Public payloads expose the friendly station name and broad country/region only. Exact coordinates stay in Worker config for the cloud-cover model. |
+| Tests / CI | 22 Node tests, including accumulator gaps/resets, rollup baselines, and the history camelCase → snake_case mapping. CI still needs a git remote to run. |
+| Git remote | **None yet.** |
+
+## What this review round changed
+
+1. **Day range**: `RANGES.day.days` 2 → 1, so the window is 24 h (was 47.7 h / 375 points with duplicate `HH:MM` labels). Buckets are hourly, because the current day only has hourly `/latest` samples; 5-minute buckets would have shown isolated dots after midnight and looked like an outage. Day now returns 25 points over exactly 24 h with every metric present.
+2. **Rainfall audit**: `precipitation_rate` is an instantaneous mm/h sample, sparse (hourly `/latest` rows), and was multiplied by bucket width — inventing 35.57 mm. All totals now come from `precipitation_accumulated` deltas; `precip_mm` is `null` across gaps/resets. Added `fetchRawBaseline` / `fetchRollupBaseline` so the first in-window delta has a previous reading.
+3. **Silent archive blanking**: WeatherXM history switched from camelCase to snake_case on 2026-12-06. `mapHistory()` read only camelCase, so temperature/wind/dew/UV/solar history went null for a week. It now reads both shapes; a regression test pins both. Days 2026-12-06…11 were re-backfilled (8,640 rows) and rollups rebuilt.
+4. **Display**: dynamic station title, broad location, partial-history note, chart refresh + updated time, full local date/time in tooltips.
+5. **Privacy**: removed `stationId` from `/api/latest` and `/api/health`; added `WXM_STATION_LOCATION` (`Croatia`).
 
 ---
 
-The sections below are the original P0 handoff, kept as history.
+# Historical handoff — 2026-12-12 (P0 + P2 + hardening)
+
+The sections below are the earlier handoff, kept as history. Some version numbers and
+row counts are superseded by the table above.
+
+## State at that point
+
+| Thing | State |
+|---|---|
+| Worker | Deployed `d0a8da4e-d059-4b84-b4d4-b0589b39c5d7` from commit `a739dd7`. |
+| Production health | `ok:true`; **17,419 observation rows**; last cron ran with `lastIngestTrigger:"cron"`, `lastIngestOk:"1"`. |
+| Chart ranges | `day` = 5-minute buckets; `week|month|year` read `hourly_rollups` and regroup UTC hours into station-local buckets. `month`/`year` row sums match `observations` exactly. |
+| DST | `WXM_TZ=Europe/Zagreb` (IANA) is used for bucket boundaries and axis labels. `WXM_TZ_OFFSET` remains only as a fallback; non-whole-hour zones and the 5-minute range use raw rows. |
+| Web | Lazy-loads ECharts in a separate chunk (initial JS **153 kB**, gzip 50 kB; was 729 kB). 8 charts render headless with no console/CSP errors. |
+| Hardening | CSP, HSTS, `nosniff`, frame and permissions headers on **every** response; chart aria summaries; skip link + focus styles; MIT `LICENSE`. |
+| Tests / CI | `npm test` ran 16 Node tests (DST bucketing, chart labels/gaps, solar/cloud model). `.github/workflows/ci.yml` runs typecheck + tests + web build + `wrangler deploy --dry-run`. |
+| Git remote | **None yet.** CI only runs after a remote is added and the repo is pushed. |
 
 ## State right now
 
@@ -61,11 +87,13 @@ The real key was restored from `worker/.dev.vars` and `ok:true` re-confirmed.
   **deviceId (UUID v1)**: `00000000-0000-1000-8000-000000000000` ("Beautiful Stone Water").
   The friendly name in `WXM_STATION_NAME` is display-only.
 * `GET /api/stations/{id}/latest` → `{observation, health, location}`; `observation.timestamp`
-  is **ISO-UTC**, fields **snake_case** (`rainRate` is the exception), no `cloud_cover` /
+  is **ISO-UTC**, fields **snake_case** (`precipitation_accumulated`; this round found the
+  old note saying `rainRate` was wrong for `/latest`), no `cloud_cover` /
   `wind_avg` / `sea_level`.
 * `GET /api/stations/{id}/history?start=YYYY-MM-DD&end=YYYY-MM-DD` → array of
   `{date, health, location, observations:[≤1440]}` (≈400 KB/day). Timestamps are **station-local +
-  `utcOffset`**, fields **camelCase**. Inclusive range; **today → 404 `Data not found`**
+  `utcOffset`**, fields were **camelCase** until **2026-12-06**, then switched to
+  **snake_case**; `mapHistory()` now accepts both. Inclusive range; **today → 404 `Data not found`**
   (a day is published only once complete), older than the window → **400 `Requested day is over limit`**.
   Window = `today-6 … today-1`, so an outage longer than a week loses days: `runIngest`
   skips ahead with a warning instead of looping.

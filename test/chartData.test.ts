@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fmtAxis, fmtStamp, seriesData } from '../web/src/chartData';
+import { fmtAxis, fmtDateTime, fmtDay, fmtStamp, seriesData } from '../web/src/chartData';
 
 const ZONE = 'Europe/Zagreb';
 
@@ -19,6 +19,17 @@ test('axis labels fall back to the fixed offset without a zone', () => {
   assert.equal(fmtAxis(utc('2026-06-01T00:00:00'), 60, null, 330), '06-01 05:30');
   // An invalid stored zone must not throw or blank the chart.
   assert.equal(fmtAxis(utc('2026-06-01T00:00:00'), 60, 'Not/AZone', 330), '06-01 05:30');
+});
+
+test('5-minute labels gain a date at midnight so the day window is unambiguous', () => {
+  // 23:55Z is 00:55 local; 23:00Z is exactly local midnight on 12 December.
+  assert.equal(fmtAxis(utc('2026-12-11T23:00:00'), 5, ZONE, 60), '12-12 00:00');
+  assert.equal(fmtAxis(utc('2026-12-11T22:55:00'), 5, ZONE, 60), '23:55');
+});
+
+test('tooltips and coverage notes include the full local date', () => {
+  assert.equal(fmtDateTime(utc('2026-12-11T12:00:00'), ZONE, 60), '2026-12-11 13:00');
+  assert.equal(fmtDay(utc('2026-12-11T12:00:00'), ZONE, 60), '2026-12-11');
 });
 
 test('the repeated fall-back hour formats the same wall-clock time', () => {

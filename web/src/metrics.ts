@@ -56,13 +56,13 @@ export const CHARTS: ChartDef[] = [
     series: [
       { key: 'wind_speed', name: 'Wind speed', type: 'line', color: PALETTE.wind, smooth: true },
       { key: 'wind_gust', name: 'Gusts', type: 'line', color: PALETTE.gust, smooth: true },
-      { key: 'wind_avg', name: 'Average', type: 'line', color: PALETTE.dew, dashed: true, smooth: true },
     ],
   },
   {
     id: 'precip',
     title: 'Precipitation',
     unit: 'mm',
+    note: 'bars: rain per interval · gaps: missing readings',
     series: [
       { key: '_precip_bar', name: 'Precipitation', type: 'bar', color: PALETTE.precip },
       { key: '_precip_cum', name: 'Cumulative', type: 'line', color: PALETTE.precipCum, smooth: true },

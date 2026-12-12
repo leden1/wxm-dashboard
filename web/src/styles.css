@@ -174,9 +174,21 @@ body {
   margin-top: 4px;
 }
 
+.statusline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-height: 18px;
+  margin-bottom: 10px;
+  font-size: 12px;
+}
+
+.coverage {
+  color: #8a5a00;
+}
+
 .charts {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
+  display: grid;  grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
   gap: 12px;
   transition: opacity 0.15s;
 }

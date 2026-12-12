@@ -3,6 +3,7 @@ import type { SeriesPoint } from './api';
 export const MINUTE_MS = 60_000;
 
 interface WallParts {
+  year: number;
   month: number;
   day: number;
   hour: number;
@@ -41,13 +42,19 @@ function wallParts(epochMs: number, timeZone: string | null, tzOffset: number): 
       const parts = formatterFor(timeZone).formatToParts(new Date(epochMs));
       const get = (type: string): number =>
         Number.parseInt(parts.find((p) => p.type === type)?.value ?? '', 10);
-      return { month: get('month'), day: get('day'), hour: get('hour'), minute: get('minute') };
+      return { month: get('month'), day: get('day'), hour: get('hour'), minute: get('minute'), year: get('year') };
     } catch {
       // Invalid zone in stored config: fall back to the fixed offset below.
     }
   }
   const d = new Date(epochMs + tzOffset * MINUTE_MS);
-  return { month: d.getUTCMonth() + 1, day: d.getUTCDate(), hour: d.getUTCHours(), minute: d.getUTCMinutes() };
+  return {
+    year: d.getUTCFullYear(),
+    month: d.getUTCMonth() + 1,
+    day: d.getUTCDate(),
+    hour: d.getUTCHours(),
+    minute: d.getUTCMinutes(),
+  };
 }
 
 function pad(n: number): string {
@@ -66,7 +73,27 @@ export function fmtAxis(
   const hm = `${pad(p.hour)}:${pad(p.minute)}`;
   if (bucketMinutes >= 1440) return md;
   if (bucketMinutes >= 60) return `${md} ${hm}`;
-  return hm;
+  // The 24-hour Day view crosses midnight, so the date is needed at 00:00 to
+  // avoid showing two identical HH:MM labels for different days.
+  return p.hour === 0 ? `${md} ${hm}` : hm;
+}
+
+/** `HH:mm` in station time, for "charts updated at" labels. */
+export function fmtClock(epochMs: number, timeZone: string | null, tzOffset: number): string {
+  const p = wallParts(epochMs, timeZone, tzOffset);
+  return `${pad(p.hour)}:${pad(p.minute)}`;
+}
+
+/** Full station-local date and time, used by chart tooltips. */
+export function fmtDateTime(epochMs: number, timeZone: string | null, tzOffset: number): string {
+  const p = wallParts(epochMs, timeZone, tzOffset);
+  return `${p.year}-${pad(p.month)}-${pad(p.day)} ${pad(p.hour)}:${pad(p.minute)}`;
+}
+
+/** `YYYY-MM-DD` in station time, used for coverage notes. */
+export function fmtDay(epochMs: number, timeZone: string | null, tzOffset: number): string {
+  const p = wallParts(epochMs, timeZone, tzOffset);
+  return `${p.year}-${pad(p.month)}-${pad(p.day)}`;
 }
 
 /** `MM-DD HH:mm` in station time, used by tooltips and the header. */

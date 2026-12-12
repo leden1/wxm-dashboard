@@ -24,7 +24,7 @@ type ChartOption = ComposeOption<
 >;
 import { SeriesPoint } from './api';
 import { ChartDef } from './metrics';
-import { fmtAxis, fmtStamp, seriesData } from './chartData';
+import { fmtAxis, fmtDateTime, seriesData } from './chartData';
 
 echarts.use([
   BarChart,
@@ -64,7 +64,7 @@ function tooltipHtml(
   const first = list[0];
   const rawX = Array.isArray(first.value) ? first.value[0] : first.name;
   const x = typeof rawX === 'number' ? rawX : Number(rawX);
-  const header = Number.isFinite(x) ? fmtStamp(x, timeZone, tzOffset) : String(rawX ?? '');
+  const header = Number.isFinite(x) ? fmtDateTime(x, timeZone, tzOffset) : String(rawX ?? '');
   let html = `<div style="font-size:11px;color:${AXIS_TEXT};margin-bottom:4px">${header}</div>`;
   for (const p of list) {
     const v = Array.isArray(p.value) ? p.value[1] : p.value;
@@ -109,7 +109,7 @@ function buildOption(
         lineStyle: { color: '#c3c9d4' },
         label: {
           formatter: (params: { value: number | string | Date }) =>
-            fmtStamp(Number(params.value), timeZone, tzOffset),
+            fmtDateTime(Number(params.value), timeZone, tzOffset),
         },
       },
       textStyle: { fontSize: 12 },

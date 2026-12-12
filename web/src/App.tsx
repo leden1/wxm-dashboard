@@ -1,7 +1,7 @@
 import { lazy, ReactNode, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { fetchLatest, fetchSeries, LatestResult, Range, SeriesPoint, SeriesResult } from './api';
 import { CHARTS } from './metrics';
-import { fmtStamp } from './chartData';
+import { fmtClock, fmtDay, fmtStamp } from './chartData';
 
 // ECharts is most of the bundle, so keep it out of the initial download. The
 // chart wrapper (and the library) load once, in parallel with the first API call.
@@ -24,18 +24,17 @@ function n(v: number | string | null | undefined): number | null {
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
 }
 
-function decorate(points: SeriesPoint[], bucketMinutes: number): SeriesPoint[] {
-  const hours = bucketMinutes / 60;
+function decorate(points: SeriesPoint[]): SeriesPoint[] {
   let cum = 0;
   return points.map((p) => {
     const mm = n(p.precip_mm);
-    const rate = n(p.precip_rate);
-    if (mm === null && rate === null) {
+    // A missing bucket stays missing. Falling back to an instantaneous rate and
+    // multiplying it by the bucket width invented rainfall that never fell.
+    if (mm === null) {
       return { ...p, _precip_bar: null, _precip_cum: null };
     }
-    const intervalMm = mm ?? (rate ?? 0) * hours;
-    cum += intervalMm;
-    return { ...p, _precip_bar: Number(intervalMm.toFixed(2)), _precip_cum: Number(cum.toFixed(2)) };
+    cum += mm;
+    return { ...p, _precip_bar: Number(mm.toFixed(2)), _precip_cum: Number(cum.toFixed(2)) };
   });
 }
 
@@ -80,6 +79,8 @@ export default function App() {
   const [latest, setLatest] = useState<LatestResult | null>(null);
   const [series, setSeries] = useState<SeriesResult | null>(null);
   const [loadingSeries, setLoadingSeries] = useState(false);
+  const [seriesUpdatedAt, setSeriesUpdatedAt] = useState<number | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   const loadLatest = useCallback(() => {
@@ -97,6 +98,13 @@ export default function App() {
     return () => clearInterval(t);
   }, [loadLatest]);
 
+  // The series endpoint caches for 5 minutes, so refresh the charts on the same
+  // cadence. Without this the charts silently froze until the range changed.
+  useEffect(() => {
+    const t = setInterval(() => setRefreshTick((k) => k + 1), 5 * 60_000);
+    return () => clearInterval(t);
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     setLoadingSeries(true);
@@ -104,6 +112,7 @@ export default function App() {
       .then((r) => {
         if (!cancelled) {
           setSeries(r);
+          setSeriesUpdatedAt(Date.now());
           setError(null);
         }
       })
@@ -116,18 +125,32 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [range]);
+  }, [range, refreshTick]);
 
-  const points = useMemo(
-    () => (series ? decorate(series.points, series.bucketMinutes) : []),
-    [series],
-  );
+  const points = useMemo(() => (series ? decorate(series.points) : []), [series]);
 
   const offline =
     latest?.latest !== null &&
     latest?.latest !== undefined &&
     Date.now() - latest.latest.tsEpoch > OFFLINE_AFTER_MS;
   const noData = latest !== null && latest.count === 0;
+
+  // Month/Year cover a longer period than the archive does (the Worker only
+  // started collecting around 2026-11-30). Say so instead of implying the
+  // station measured nothing before that.
+  const partial = useMemo(() => {
+    if (!series || !latest?.firstTs) return null;
+    const first = Date.parse(`${latest.firstTs.replace(' ', 'T')}Z`);
+    if (!Number.isFinite(first)) return null;
+    if (first <= series.periodStart + 86_400_000) return null;
+    return `Partial ${range}: archive starts ${fmtDay(first, series.timeZone, series.tzOffset)}`;
+  }, [series, latest, range]);
+
+  const station = latest?.station ?? 'Weather Station';
+
+  useEffect(() => {
+    document.title = `${station} · Weather`;
+  }, [station]);
 
   return (
     <div className="page">
@@ -136,13 +159,14 @@ export default function App() {
       </a>
       <header className="header">
         <div>
-          <h1>Weather Station</h1>
-          {latest?.latest && (
-            <div className="muted">
-              Last reading {fmtStamp(latest.latest.tsEpoch, latest.timeZone ?? null, latest.tzOffset)}
-              {latest.lastIngest ? ` · last pull ${latest.lastIngest.slice(5, 16).replace('T', ' ')}` : ''}
-            </div>
-          )}
+          <h1>{station}</h1>
+          <div className="muted">
+            {latest?.location ? `${latest.location} · ` : ''}
+            {latest?.latest
+              ? `Last reading ${fmtStamp(latest.latest.tsEpoch, latest.timeZone ?? null, latest.tzOffset)}`
+              : 'Waiting for the first reading'}
+            {latest?.lastIngest ? ` · last pull ${latest.lastIngest.slice(5, 16).replace('T', ' ')}` : ''}
+          </div>
         </div>
         <div className="header-right">
           {offline && <span className="badge badge-offline">station offline</span>}
@@ -168,6 +192,14 @@ export default function App() {
             {error}
           </div>
         )}
+
+        <div className="statusline muted" aria-live="polite">
+          {partial ? <span className="coverage">{partial}</span> : null}
+          {seriesUpdatedAt
+            ? `Charts updated ${fmtClock(seriesUpdatedAt, series?.timeZone ?? null, series?.tzOffset ?? 0)}`
+            : ''}
+          {loadingSeries && series ? ' · refreshing…' : ''}
+        </div>
 
         {noData && (
           <div className="setup">

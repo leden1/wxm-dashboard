@@ -85,26 +85,49 @@ test('hourly buckets skip the nonexistent spring-forward hour', () => {
   assert.equal(hours.some((p) => p.label.endsWith('02:00')), false);
 });
 
-test('raw 5-minute buckets use the offset at each row', () => {
-  const rows = Array.from({ length: 5 }, (_, i) => {
-    const d = new Date(utc('2026-03-29T00:50:00') + i * 60_000);
+test('raw 5-minute buckets sum the station accumulator', () => {
+  // One extra row at 00:49Z seeds the first delta; the 00:50-00:54Z rows form
+  // the 01:50 local bucket and each contributes 0.1 mm.
+  const rows = Array.from({ length: 6 }, (_, i) => {
+    const d = new Date(utc('2026-03-29T00:49:00') + i * 60_000);
     return {
       ts: d.toISOString().slice(0, 19).replace('T', ' '),
       temp: 5,
-      precip_mm: 0.1,
       precip_rate: 6,
-      precip_accum: 1,
+      precip_accum: 1 + i * 0.1,
       wind_dir: 90,
     };
   });
   const points = aggregateRaw(rows, station, 5, 'day');
+  const bucket = points.find((p) => p.label === '01:50');
 
-  assert.equal(points.length, 1);
-  assert.equal(points[0].ts, utc('2026-03-29T00:50:00'));
-  assert.equal(points[0].label, '01:50');
-  assert.equal(points[0].n, 5);
-  assert.equal(points[0].precip_mm, 0.5);
-  assert.equal(points[0].wind_dir, 90);
+  assert.ok(bucket);
+  assert.equal(bucket.n, 5);
+  assert.equal(bucket.precip_mm, 0.5);
+  assert.equal(bucket.wind_dir, 90);
+});
+
+test('missing accumulator readings become a gap, not zero', () => {
+  const rows = Array.from({ length: 5 }, (_, i) => {
+    const d = new Date(utc('2026-12-12T10:00:00') + i * 60_000);
+    return { ts: d.toISOString().slice(0, 19).replace('T', ' '), temp: 5 };
+  });
+  const points = aggregateRaw(rows, station, 5, 'day');
+
+  assert.equal(points[0].precip_mm, null);
+});
+
+test('rollup rainfall is the accumulator delta, with gaps left unknown', () => {
+  const rows = [
+    { hour: '2026-12-11 10:00:00', n: 60, precip_accum_max: 100 },
+    { hour: '2026-12-11 11:00:00', n: 60, precip_accum_max: 101.5 },
+    // A three-hour hole: the rain in the gap cannot be attributed safely.
+    { hour: '2026-12-11 14:00:00', n: 60, precip_accum_max: 104 },
+  ];
+  const baseline = { hour: '2026-12-11 09:00:00', n: 60, precip_accum_max: 99.5 };
+  const points = aggregateRollups(rows, station, 'hour', 'week', baseline);
+
+  assert.deepEqual(points.map((p) => p.precip_mm), [0.5, 1.5, null]);
 });
 
 test('rollup hour key is the UTC hour', () => {

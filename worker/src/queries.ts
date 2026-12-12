@@ -3,6 +3,7 @@ import { AVG_METRICS } from './metricColumns';
 import {
   aggregateRaw,
   aggregateRollups,
+  type AccumSample,
   type Range,
   type RawSeriesRow,
   type RollupRow,
@@ -19,7 +20,12 @@ type Bucket = '5min' | 'hour' | 'day';
 // returning raw rows for `day` would send ~2900 points and, with a LIMIT, would
 // silently truncate the window it claims to cover.
 const RANGES: Record<Range, { days: number; bucket: Bucket; bucketMinutes: number }> = {
-  day: { days: 2, bucket: '5min', bucketMinutes: 5 },
+  // Hourly, not 5-minute: complete archive days have 1-minute readings, but the
+  // current day only has the hourly `/latest` samples until it is archived. A
+  // 5-minute view of a 24-hour window would therefore be mostly isolated points
+  // after midnight — which reads as an outage. Hourly buckets match the coarsest
+  // source cadence and still give 24 points for the day.
+  day: { days: 1, bucket: 'hour', bucketMinutes: 60 },
   week: { days: 7, bucket: 'hour', bucketMinutes: 60 },
   month: { days: 31, bucket: 'hour', bucketMinutes: 60 },
   year: { days: 366, bucket: 'day', bucketMinutes: 1440 },
@@ -58,6 +64,8 @@ export interface SeriesPoint extends SeriesBucket {
 export interface SeriesResult {
   range: Range;
   bucketMinutes: number;
+  /** True UTC instant at which the requested window starts. */
+  periodStart: number;
   /** Offset (minutes) currently in effect; the fallback when `timeZone` is null. */
   tzOffset: number;
   /** IANA zone, so the client can render local time across DST. */
@@ -133,11 +141,13 @@ async function rawSeriesSql(
 ): Promise<RawSqlRow[]> {
   // Only the averaged values are plotted. MIN/MAX used to be computed for every
   // metric but nothing consumed them, so they are gone.
-  const hours = cfg.bucketMinutes / 60;
   const sql = `
     SELECT ${bucketExpr(cfg.bucket, mod)} AS bucket,
       ${AVG_METRICS_SELECT},
-      ROUND(COALESCE(SUM(precip_mm), AVG(precip_rate) * ${hours}), 3) AS precip_mm,
+      -- Rainfall amount is the rise of the station accumulator inside the
+      -- bucket. This raw SQL path is only a fallback (non-whole-hour zones or an
+      -- unseeded rollup table); the primary paths use exact row/rollup deltas.
+      ROUND(MAX(precip_accum) - MIN(precip_accum), 3) AS precip_mm,
       ROUND(MAX(precip_rate), 3) AS precip_rate,
       ROUND(MAX(precip_accum), 3) AS precip_accum,
       ROUND(((degrees(atan2(AVG(sin(radians(wind_dir))), AVG(cos(radians(wind_dir)))))) + 360) % 360, 1) AS wind_dir,
@@ -188,6 +198,21 @@ async function fetchRollups(env: Env, days: number): Promise<RollupRow[]> {
   return results ?? [];
 }
 
+/**
+ * The last rollup before the requested window. Its accumulator value is the
+ * baseline for the first in-window hour, so rainfall at the window edge is not
+ * lost (and not mistaken for a gap).
+ */
+async function fetchRollupBaseline(env: Env, days: number): Promise<RollupRow | null> {
+  return (
+    (await env.DB.prepare(
+      `SELECT * FROM hourly_rollups WHERE hour < datetime('now', ?) ORDER BY hour DESC LIMIT 1`,
+    )
+      .bind(`-${days} days`)
+      .first<RollupRow>()) ?? null
+  );
+}
+
 async function fetchRawObservations(env: Env, days: number): Promise<RawSeriesRow[]> {
   const { results } = await env.DB.prepare(
     `SELECT * FROM observations WHERE ts >= datetime('now', ?) ORDER BY ts ASC`,
@@ -195,6 +220,18 @@ async function fetchRawObservations(env: Env, days: number): Promise<RawSeriesRo
     .bind(`-${days} days`)
     .all<RawSeriesRow>();
   return results ?? [];
+}
+
+/** Last accumulator reading before the window, used to seed the first delta. */
+async function fetchRawBaseline(env: Env, days: number): Promise<AccumSample | null> {
+  const row = await env.DB.prepare(
+    `SELECT ts, precip_accum FROM observations WHERE ts < datetime('now', ?) AND precip_accum IS NOT NULL ORDER BY ts DESC LIMIT 1`,
+  )
+    .bind(`-${days} days`)
+    .first<{ ts: string; precip_accum: number }>();
+  if (!row) return null;
+  const tsMs = Date.parse(`${row.ts.replace(' ', 'T')}Z`);
+  return Number.isFinite(tsMs) ? { tsMs, accum: row.precip_accum } : null;
 }
 
 /**
@@ -216,14 +253,20 @@ export async function getSeries(env: Env, range: Range): Promise<SeriesResult> {
   let points: SeriesPoint[] = [];
 
   if (range === 'day') {
-    // 5-minute buckets do not fit the hourly rollups, so aggregate the raw
-    // 1-minute rows in JS with each row's own offset (DST-exact).
-    points = aggregateRaw(await fetchRawObservations(env, cfg.days), station, cfg.bucketMinutes, range);
+    // Aggregate the raw rows in JS with each row's own offset (DST-exact). The
+    // baseline row just before the window makes the first accumulator delta
+    // exact. Raw rows also let the day window work for any timezone.
+    const [rows, baseline] = await Promise.all([
+      fetchRawObservations(env, cfg.days),
+      fetchRawBaseline(env, cfg.days),
+    ]);
+    points = aggregateRaw(rows, station, cfg.bucketMinutes, range, baseline);
   } else if (hasWholeHourOffsets(station, cfg.days)) {
     try {
       const rows = await fetchRollups(env, cfg.days);
       if (rows.length > 0) {
-        points = aggregateRollups(rows, station, cfg.bucket as 'hour' | 'day', range);
+        const baseline = await fetchRollupBaseline(env, cfg.days);
+        points = aggregateRollups(rows, station, cfg.bucket as 'hour' | 'day', range, baseline);
       }
     } catch (e) {
       // Missing rollup table (schema not applied yet): fall through to raw.
@@ -238,7 +281,14 @@ export async function getSeries(env: Env, range: Range): Promise<SeriesResult> {
 
   withDerivedCloud(points, cfg, env);
 
-  return { range, bucketMinutes: cfg.bucketMinutes, tzOffset, timeZone: station.timeZone, points };
+  return {
+    range,
+    bucketMinutes: cfg.bucketMinutes,
+    periodStart: Date.now() - cfg.days * 86_400_000,
+    tzOffset,
+    timeZone: station.timeZone,
+    points,
+  };
 }
 
 export interface LatestResult {
@@ -255,7 +305,10 @@ export interface LatestResult {
   count: number;
   tzOffset: number;
   timeZone: string | null;
-  stationId: string;
+  /** Friendly station name from config; null when unset. */
+  station: string | null;
+  /** Broad, non-identifying location from config; null when unset. */
+  location: string | null;
 }
 
 export async function getLatest(env: Env): Promise<LatestResult> {
@@ -301,6 +354,7 @@ export async function getLatest(env: Env): Promise<LatestResult> {
     count,
     tzOffset: l ? offsetMinutesAt(station, tsEpoch) : offsetMinutesAt(station, Date.now()),
     timeZone: station.timeZone,
-    stationId: env.WXM_STATION_ID,
+    station: env.WXM_STATION_NAME ?? null,
+    location: env.WXM_STATION_LOCATION ?? null,
   };
 }

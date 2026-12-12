@@ -76,37 +76,44 @@ function mapLatest(raw: Record<string, unknown>, qod: number | null): ObsFields 
  * `fallbackUtcOffset` is the per-day wrapper's offset, used when an individual
  * observation does not carry one.
  */
-function mapHistory(
+export function mapHistory(
   raw: Record<string, unknown>,
   qod: number | null,
   fallbackUtcOffset: number | null,
 ): ObsFields {
-  const rate = num(raw.rainRate);
+  // The Pro history payload changed from camelCase to snake_case (verified live
+  // 2026-12-06+): `rainRate` became `precipitation_rate`, `rainAccumulation`
+  // became `precipitation_accumulated`, and so on. Read both shapes so an API
+  // rename cannot silently blank half the archive again.
+  const rate = num(raw.rainRate ?? raw.precipitationRate ?? raw.precipitation_rate);
+  const accum = num(
+    raw.rainAccumulation ?? raw.precipitationAccumulated ?? raw.precipitation_accumulated,
+  );
   return {
     ts: toIsoUtc(num(raw.utcOffset) ?? fallbackUtcOffset, str(raw.timestamp)),
     temp: num(raw.temperature),
-    feels_like: num(raw.feelsLike),
+    feels_like: num(raw.feelsLike ?? raw.feels_like),
     humidity: num(raw.humidity),
-    dew_point: num(raw.dewPoint),
-    pressure: num(raw.pressure ?? raw.stationPressure),
-    wind_dir: num(raw.windDirection),
-    wind_speed: num(raw.windSpeed),
-    wind_gust: num(raw.windGust),
-    wind_avg: num(raw.windAverage),
-    uv_index: num(raw.uvLevel),
-    solar_irradiance: num(raw.solarIrradiance),
+    dew_point: num(raw.dewPoint ?? raw.dew_point),
+    pressure: num(raw.pressure ?? raw.stationPressure ?? raw.station_pressure),
+    wind_dir: num(raw.windDirection ?? raw.wind_direction),
+    wind_speed: num(raw.windSpeed ?? raw.wind_speed),
+    wind_gust: num(raw.windGust ?? raw.wind_gust),
+    wind_avg: num(raw.windAverage ?? raw.wind_average),
+    uv_index: num(raw.uvLevel ?? raw.uvIndex ?? raw.uv_index),
+    solar_irradiance: num(raw.solarIrradiance ?? raw.solar_irradiance),
     // `skyClearness` is not cloud cover (it is an inverse-ish clearness metric),
     // so only accept an explicitly named cloud-cover field.
     cloud_cover: num(raw.cloudCover ?? raw.cloud_cover),
     precip_rate: rate,
-    precip_accum: num(raw.rainAccumulation),
+    precip_accum: accum,
     // Per-row precipitation, not the rolling `rainHourlyAccumulation` /
     // `rainDailyAccumulation` totals: summing those across 1-minute rows would
     // multiply rainfall ~60x/~1440x. History is 1-minute resolution, so the mm
     // in this row is rate (mm/h) / 60. `/latest` rows leave this null and the
     // query falls back to rate x bucket duration.
     precip_mm: rate === null ? null : rate / 60,
-    condition: str(raw.icon),
+    condition: str(raw.icon ?? raw.condition),
     qod,
   };
 }

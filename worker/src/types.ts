@@ -7,6 +7,8 @@ export interface Env {
   WXM_STATION_ID: string;
   /** Friendly name, used only for display and logs. */
   WXM_STATION_NAME?: string;
+  /** Broad location for display (e.g. a country or region), never an address. */
+  WXM_STATION_LOCATION?: string;
   /** Station offset from UTC in minutes, for local-midnight bucketing. */
   WXM_TZ_OFFSET?: string;
   /**

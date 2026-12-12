@@ -77,8 +77,8 @@ async function healthData(env: Env) {
   return {
     ok: errors.length === 0,
     now: new Date().toISOString(),
-    stationId: env.WXM_STATION_ID,
     station: env.WXM_STATION_NAME ?? null,
+    location: env.WXM_STATION_LOCATION ?? null,
     // Cloud cover is modelled from solar irradiance, which needs the station
     // position: report the mode so a missing var is visible instead of showing up
     // as an inexplicably empty chart.

@@ -27,8 +27,18 @@ wxm/
   for every hour it touched. `range=week|month|year` reads those instead of
   scanning the 1-minute archive, then regroups the UTC hours into station-local
   buckets using the IANA zone in `WXM_TZ`, so day boundaries stay correct across
-  DST. `range=day` (5-minute buckets) aggregates raw rows with each row's own
-  offset; zones whose offset is not a whole hour still use raw SQL.
+  DST. `range=day` is a trailing **24-hour** window in hourly buckets,
+  aggregated from raw rows with each row's own offset; zones whose offset is not
+  a whole hour still use raw SQL. Hourly buckets match the current day's hourly
+  sampling (complete history days are 1-minute, so they are averaged).
+- Rainfall comes from the station's monotonic `precipitation_accumulated`
+  counter: each bucket reports the rise between accumulator readings. The
+  instantaneous `precipitation_rate` is stored but **never** multiplied by a
+  bucket width (a sparse one-minute sample is not an hour of rain). When the
+  accumulator is missing across an interval — or the counter resets — the
+  rainfall for that interval is `null`, so the chart shows a gap rather than
+  pretending it was dry. The first bucket of a window is also `null` when there
+  is no reading just before it to use as a baseline.
 - The Pro API key stays server-side (secret); the site only calls `/api/*`.
 - WeatherXM only serves a **rolling ~7 day** history window, so this app is the
   archive: everything older than that lives in D1, and gaps left by a longer
@@ -40,7 +50,8 @@ wxm/
 | Station address | `deviceId` = **UUID v1**, not the friendly name. Resolve it with `GET /api/stations` (returns `{id, name, ...}` for every station your account can see). |
 | History params | `start` **and** `end` are both required and **inclusive**; `from`/`to` are rejected. |
 | Response shape | Array of per-day wrappers: `{ date, health, location, observations: [...] }` (~400 KB and ~1440 observations per day). |
-| Resolution | **1 minute** per observation. |
+| Field naming | `/latest` was always snake_case (`precipitation_accumulated`, `wind_speed`, …). History used camelCase (`rainAccumulation`, `windSpeed`, …) until **2026-12-06**, then switched to snake_case. `mapHistory()` reads both spellings, so an API rename cannot silently blank the archive again. |
+| Resolution | **1 minute** per observation on complete history days; the current day only has the hourly `/latest` samples until it is archived. |
 | Same day | `start`/`end` in today's date answers `404 Data not found`; a day is only served once complete. The code only asks for days up to station-local *yesterday*. |
 | Older than ~7 days | `400 Requested day is over limit` on the Pro Personal plan. |
 | Quota | ~1000 calls/station/month → an hourly cron (≤2 calls/run) fits at ~720/month; a 5-minute cron would exhaust the quota in days. |
@@ -75,8 +86,9 @@ npm run typecheck    # both packages
 The suite uses Node's built-in test runner; `scripts/test.mjs` bundles the
 TypeScript tests with the esbuild already installed in `worker/`, so there are no
 extra dependencies. It covers DST bucketing (spring-forward and fall-back days),
-station-time chart labels, and the clear-sky/cloud-cover model. CI runs the same
-commands plus a web build and `wrangler deploy --dry-run`.
+station-time chart labels, accumulator rainfall (including gaps and resets), the
+camelCase/snake_case history mapping, and the clear-sky/cloud-cover model. CI
+runs the same commands plus a web build and `wrangler deploy --dry-run`.
 
 ## Deploy
 ```bash
@@ -86,6 +98,8 @@ npx wrangler secret put WXM_API_KEY
 npx wrangler secret put ADMIN_TOKEN
 npx wrangler secret list            # confirm both are actually there
 # wrangler.jsonc: database_id, WXM_STATION_ID (deviceId),
+#   WXM_STATION_NAME + WXM_STATION_LOCATION (public display; use a broad
+#   region such as "Croatia", never a street address),
 #   WXM_TZ (IANA zone, e.g. Europe/Zagreb), WXM_TZ_OFFSET (fallback minutes)
 cd ../web && npm run build && cd ../worker   # vite writes into worker/dist
 npx wrangler deploy                 # must print: schedule: 0 * * * *
@@ -100,9 +114,9 @@ is not published yet (`not-published`), or a real error occurred.
 ## API
 | Route | Purpose |
 |---|---|
-| `GET /api/series?range=day\|week\|month\|year` | chart-ready series: 5 min / 1 h / 1 h / 1 day buckets; includes `tzOffset` and `timeZone` for station-local labels |
-| `GET /api/latest` | newest observation, row count, `lastIngest`, `lastRowWritten` |
-| `GET /api/health` | `ok` is derived from data staleness (≤120 min), plus `lastObs`, `lastIngestAt`, `historyNextDay` |
+| `GET /api/series?range=day\|week\|month\|year` | chart-ready series: 1 h (trailing 24 h) / 1 h / 1 h / 1 day buckets; includes `periodStart`, `tzOffset` and `timeZone` for station-local labels; rainfall is `null` where unknown |
+| `GET /api/latest` | newest observation, row count, `lastIngest`, `lastRowWritten`, plus public `station` and broad `location` names |
+| `GET /api/health` | `ok` is derived from data staleness (≤120 min), plus `lastObs`, `lastIngestAt`, `historyNextDay`, and the same public `station`/`location` (no device ID) |
 | `POST /api/admin/ingest` | one cron run now (Bearer `ADMIN_TOKEN`) |
 | `POST /api/admin/backfill?days=N` | fill whole days, oldest-first; default 3, max 6 per call |
 
@@ -115,5 +129,6 @@ separate chunk, labels each chart for screen readers, and has a skip link and
 visible keyboard focus. `LICENSE` is MIT.
 
 ## Updating
-- Pro API schema changes → fix `mapObservation()` in `worker/src/ingest.ts`.
+- Pro API schema changes → fix `mapLatest()` / `mapHistory()` in
+  `worker/src/ingest.ts`; `ingest.test.ts` pins both field spellings.
 - Chart metrics → `web/src/metrics.ts` only.
