@@ -64,38 +64,3 @@ export async function rebuildRollups(env: Env, hours: Iterable<string>): Promise
   return unique.length;
 }
 
-/**
- * Local-wall-clock bucket expression over the UTC-hour rollups. Exact when the
- * station offset is a whole number of hours (the query only uses this path
- * then); a non-whole-hour offset falls back to the raw 1-minute rows.
- */
-function localBucket(bucket: 'hour' | 'day', mod: string): string {
-  const expr = `datetime(hour, '${mod}')`;
-  return bucket === 'hour'
-    ? `strftime('%Y-%m-%dT%H:00:00', ${expr})`
-    : `strftime('%Y-%m-%dT00:00:00', ${expr})`;
-}
-
-/**
- * Same result shape as the raw `/api/series` aggregation, served from rollups.
- * `hours` is the bucket width in hours (1 for hourly, 24 for daily) and is only
- * used by the precipitation fallback (rate x duration).
- */
-export function rollupSeriesSql(bucket: 'hour' | 'day', mod: string, hours: number): string {
-  const avg = AVG_METRICS.map(
-    (m) => `ROUND(SUM(${m}_sum) / NULLIF(SUM(${m}_n), 0), 3) AS ${m}`,
-  ).join(', ');
-  return `
-    SELECT ${localBucket(bucket, mod)} AS bucket,
-      ${avg},
-      ROUND(COALESCE(SUM(precip_mm_sum), SUM(precip_rate_sum) / NULLIF(SUM(precip_rate_n), 0) * ${hours}), 3) AS precip_mm,
-      ROUND(MAX(precip_rate_max), 3) AS precip_rate,
-      ROUND(MAX(precip_accum_max), 3) AS precip_accum,
-      ROUND((degrees(atan2(SUM(wind_sin_sum), SUM(wind_cos_sum))) + 360) % 360, 1) AS wind_dir,
-      SUM(n) AS n
-    FROM hourly_rollups
-    WHERE hour >= datetime('now', ?)
-    GROUP BY bucket
-    ORDER BY bucket ASC
-    LIMIT 4000`;
-}

@@ -10,6 +10,12 @@ export interface Env {
   /** Station offset from UTC in minutes, for local-midnight bucketing. */
   WXM_TZ_OFFSET?: string;
   /**
+   * IANA timezone for the station (e.g. `Europe/Belgrade`). When set, bucket
+   * boundaries and labels follow local time across DST; `WXM_TZ_OFFSET` is only
+   * the fallback.
+   */
+  WXM_TZ?: string;
+  /**
    * Station lat/lon as text, needed to model clear-sky irradiance for the
    * derived cloud cover. Values from `GET /api/stations` (`lat`, `lon`).
    */

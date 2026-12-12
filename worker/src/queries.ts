@@ -1,11 +1,17 @@
 import { deriveCloudCover, sampleSkyWindow, stationPos } from './solar';
 import { AVG_METRICS } from './metricColumns';
-import { rollupSeriesSql } from './rollups';
+import {
+  aggregateRaw,
+  aggregateRollups,
+  type Range,
+  type RawSeriesRow,
+  type RollupRow,
+  type SeriesBucket,
+} from './series';
+import { offsetMinutesAt, resolveStationTime, type StationTime } from './timeZone';
 import type { Env, ObsRow } from './types';
 
-type RawSeriesRow = Record<string, number | string | null>;
-
-export type Range = 'day' | 'week' | 'month' | 'year';
+export type { Range };
 
 type Bucket = '5min' | 'hour' | 'day';
 
@@ -23,13 +29,17 @@ export function isRange(value: string | null): value is Range {
   return value === 'day' || value === 'week' || value === 'month' || value === 'year';
 }
 
-async function getTzOffsetMinutes(env: Env): Promise<number> {
+async function getFixedOffset(env: Env): Promise<number> {
   const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'tz_offset'").first<{
     value: string;
   }>();
   const raw = row?.value ?? env.WXM_TZ_OFFSET ?? '0';
   const n = Number.parseInt(raw, 10);
   return Number.isFinite(n) ? n : 0;
+}
+
+async function getStationTime(env: Env): Promise<StationTime> {
+  return resolveStationTime(env, await getFixedOffset(env));
 }
 
 function tzMod(offsetMinutes: number): string {
@@ -41,50 +51,18 @@ function num(v: unknown): number | null {
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
 }
 
-export interface SeriesPoint {
-  ts: number;
-  label: string;
+export interface SeriesPoint extends SeriesBucket {
   [metric: string]: number | string | null;
 }
 
 export interface SeriesResult {
   range: Range;
   bucketMinutes: number;
+  /** Offset (minutes) currently in effect; the fallback when `timeZone` is null. */
   tzOffset: number;
+  /** IANA zone, so the client can render local time across DST. */
+  timeZone: string | null;
   points: SeriesPoint[];
-}
-
-function hourLabel(bucket: string, range: Range): string {
-  const hm = bucket.slice(11, 16);
-  if (range === 'week') return `${bucket.slice(8, 10)} ${hm}`;
-  return `${bucket.slice(5, 10)} ${hm}`;
-}
-
-function dayLabel(bucket: string): string {
-  return `${bucket.slice(5, 7)}-${bucket.slice(8, 10)}`;
-}
-
-function bucketToEpoch(bucket: string, tzOffset: number): number {
-  return Date.parse(`${bucket}Z`) - tzOffset * 60_000;
-}
-
-/**
- * Bucket expression in *local* wall-clock time, so buckets line up with local
- * midnight and hour/5-minute boundaries regardless of the tz offset.
- */
-function bucketExpr(bucket: Bucket, mod: string): string {
-  const local = `datetime(ts, '${mod}')`;
-  if (bucket === '5min') {
-    return `(strftime('%Y-%m-%dT%H:', ${local}) || printf('%02d', (CAST(strftime('%M', ${local}) AS INTEGER) / 5) * 5) || ':00')`;
-  }
-  if (bucket === 'hour') return `strftime('%Y-%m-%dT%H:00:00', ${local})`;
-  return `strftime('%Y-%m-%dT00:00:00', ${local})`;
-}
-
-function labelFor(bucket: string, cfg: { bucket: Bucket }, range: Range): string {
-  if (cfg.bucket === '5min') return bucket.slice(11, 16);
-  if (cfg.bucket === 'hour') return hourLabel(bucket, range);
-  return dayLabel(bucket);
 }
 
 /**
@@ -118,20 +96,44 @@ function withDerivedCloud(
   }
 }
 
+// ---------------------------------------------------------------------------
+// Raw SQL fallback
+//
+// Used for zones whose UTC offset is not a whole number of hours (a UTC-hour
+// rollup can straddle local midnight there) and while the rollup table is empty
+// or missing. Buckets use one fixed offset, which is the pre-rollup behaviour.
+// ---------------------------------------------------------------------------
+
+type RawSqlRow = Record<string, number | string | null>;
+
+function bucketExpr(bucket: Bucket, mod: string): string {
+  const local = `datetime(ts, '${mod}')`;
+  if (bucket === '5min') {
+    return `(strftime('%Y-%m-%dT%H:', ${local}) || printf('%02d', (CAST(strftime('%M', ${local}) AS INTEGER) / 5) * 5) || ':00')`;
+  }
+  if (bucket === 'hour') return `strftime('%Y-%m-%dT%H:00:00', ${local})`;
+  return `strftime('%Y-%m-%dT00:00:00', ${local})`;
+}
+
+function labelFor(bucket: string, cfg: { bucket: Bucket }, range: Range): string {
+  const hm = bucket.slice(11, 16);
+  if (cfg.bucket === '5min') return hm;
+  if (cfg.bucket === 'hour') {
+    return range === 'week' ? `${bucket.slice(8, 10)} ${hm}` : `${bucket.slice(5, 10)} ${hm}`;
+  }
+  return `${bucket.slice(5, 7)}-${bucket.slice(8, 10)}`;
+}
+
 const AVG_METRICS_SELECT = AVG_METRICS.map((m) => `ROUND(AVG(${m}), 3) AS ${m}`).join(', ');
 
-/**
- * Raw 1-minute aggregation. Still the only path for the 5-minute `day` range
- * and the fallback when a non-whole-hour offset makes UTC-hour rollups inexact.
- */
-async function rawSeries(
+async function rawSeriesSql(
   env: Env,
   cfg: { bucket: Bucket; bucketMinutes: number; days: number },
   mod: string,
-): Promise<RawSeriesRow[]> {
-  const hours = cfg.bucketMinutes / 60;
+): Promise<RawSqlRow[]> {
   // Only the averaged values are plotted. MIN/MAX used to be computed for every
   // metric but nothing consumed them, so they are gone.
+  const hours = cfg.bucketMinutes / 60;
   const sql = `
     SELECT ${bucketExpr(cfg.bucket, mod)} AS bucket,
       ${AVG_METRICS_SELECT},
@@ -147,12 +149,12 @@ async function rawSeries(
     LIMIT 4000`;
   const { results } = await env.DB.prepare(sql)
     .bind(`-${cfg.days} days`)
-    .all<RawSeriesRow>();
+    .all<RawSqlRow>();
   return results ?? [];
 }
 
-function seriesFromRows(
-  rows: RawSeriesRow[],
+function seriesFromSqlRows(
+  rows: RawSqlRow[],
   cfg: { bucket: Bucket },
   range: Range,
   tzOffset: number,
@@ -162,7 +164,7 @@ function seriesFromRows(
     .map((r) => {
       const bucket = r.bucket as string;
       const point: SeriesPoint = {
-        ts: bucketToEpoch(bucket, tzOffset),
+        ts: Date.parse(`${bucket}Z`) - tzOffset * 60_000,
         label: labelFor(bucket, cfg, range),
         n: num(r.n),
       };
@@ -177,39 +179,66 @@ function seriesFromRows(
     });
 }
 
-export async function getSeries(env: Env, range: Range): Promise<SeriesResult> {
-  const tzOffset = await getTzOffsetMinutes(env);
-  const cfg = RANGES[range];
-  const mod = tzMod(tzOffset);
-  const hours = cfg.bucketMinutes / 60;
+async function fetchRollups(env: Env, days: number): Promise<RollupRow[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT * FROM hourly_rollups WHERE hour >= datetime('now', ?) ORDER BY hour ASC LIMIT 9000`,
+  )
+    .bind(`-${days} days`)
+    .all<RollupRow>();
+  return results ?? [];
+}
 
-  // Week/month/year read the UTC-hour rollups; the 5-minute day range does not
-  // fit that granularity and a non-whole-hour offset would split hours, so both
-  // of those use the raw rows.
-  let rows: RawSeriesRow[];
-  if (cfg.bucket !== '5min' && tzOffset % 60 === 0) {
+async function fetchRawObservations(env: Env, days: number): Promise<RawSeriesRow[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT * FROM observations WHERE ts >= datetime('now', ?) ORDER BY ts ASC`,
+  )
+    .bind(`-${days} days`)
+    .all<RawSeriesRow>();
+  return results ?? [];
+}
+
+/**
+ * Whole-hour offsets let the hour rollups be regrouped into local buckets
+ * exactly. Non-whole-hour zones use the raw SQL path.
+ */
+function hasWholeHourOffsets(station: StationTime, days: number): boolean {
+  const now = Date.now();
+  return (
+    offsetMinutesAt(station, now) % 60 === 0 &&
+    offsetMinutesAt(station, now - days * 86_400_000) % 60 === 0
+  );
+}
+
+export async function getSeries(env: Env, range: Range): Promise<SeriesResult> {
+  const station = await getStationTime(env);
+  const cfg = RANGES[range];
+  const tzOffset = offsetMinutesAt(station, Date.now());
+  let points: SeriesPoint[] = [];
+
+  if (range === 'day') {
+    // 5-minute buckets do not fit the hourly rollups, so aggregate the raw
+    // 1-minute rows in JS with each row's own offset (DST-exact).
+    points = aggregateRaw(await fetchRawObservations(env, cfg.days), station, cfg.bucketMinutes, range);
+  } else if (hasWholeHourOffsets(station, cfg.days)) {
     try {
-      const { results } = await env.DB.prepare(rollupSeriesSql(cfg.bucket, mod, hours))
-        .bind(`-${cfg.days} days`)
-        .all<RawSeriesRow>();
-      rows = results ?? [];
-      // An empty rollup table (schema applied but seed not yet run, or all rows
-      // deleted) must not render a blank chart while the raw archive is intact.
-      if (rows.length === 0) rows = await rawSeries(env, cfg, mod);
+      const rows = await fetchRollups(env, cfg.days);
+      if (rows.length > 0) {
+        points = aggregateRollups(rows, station, cfg.bucket as 'hour' | 'day', range);
+      }
     } catch (e) {
-      // Missing rollup table (e.g. schema not applied yet): charts still work,
-      // at the old cost, until the next ingest rebuilds the hours.
+      // Missing rollup table (schema not applied yet): fall through to raw.
       console.warn(`rollup query failed for range=${range}; using raw observations`, e);
-      rows = await rawSeries(env, cfg, mod);
     }
-  } else {
-    rows = await rawSeries(env, cfg, mod);
   }
 
-  const points = seriesFromRows(rows, cfg, range, tzOffset);
+  if (points.length === 0) {
+    const rows = await rawSeriesSql(env, cfg, tzMod(station.fixedOffset));
+    points = seriesFromSqlRows(rows, cfg, range, station.fixedOffset);
+  }
+
   withDerivedCloud(points, cfg, env);
 
-  return { range, bucketMinutes: cfg.bucketMinutes, tzOffset, points };
+  return { range, bucketMinutes: cfg.bucketMinutes, tzOffset, timeZone: station.timeZone, points };
 }
 
 export interface LatestResult {
@@ -225,11 +254,12 @@ export interface LatestResult {
   lastRowWritten: string | null;
   count: number;
   tzOffset: number;
+  timeZone: string | null;
   stationId: string;
 }
 
 export async function getLatest(env: Env): Promise<LatestResult> {
-  const tzOffset = await getTzOffsetMinutes(env);
+  const station = await getStationTime(env);
   // The row count and last-write timestamp are maintained by runIngest/triggers
   // instead of being recalculated here: /api/latest is polled every few minutes,
   // and COUNT(*)/MAX(created_at) scan the whole table, which dominates D1 reads.
@@ -269,7 +299,8 @@ export async function getLatest(env: Env): Promise<LatestResult> {
     lastIngest: settings.last_ingest ?? null,
     lastRowWritten: settings.last_row_written ?? null,
     count,
-    tzOffset,
+    tzOffset: l ? offsetMinutesAt(station, tsEpoch) : offsetMinutesAt(station, Date.now()),
+    timeZone: station.timeZone,
     stationId: env.WXM_STATION_ID,
   };
 }

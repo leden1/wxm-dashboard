@@ -25,8 +25,10 @@ wxm/
   what makes catch-up after an outage safe.
 - After rows land, the run rebuilds the UTC-hour aggregates in `hourly_rollups`
   for every hour it touched. `range=week|month|year` reads those instead of
-  scanning the 1-minute archive; `range=day` (5-minute buckets) and offsets that
-  are not a whole hour still use the raw rows.
+  scanning the 1-minute archive, then regroups the UTC hours into station-local
+  buckets using the IANA zone in `WXM_TZ`, so day boundaries stay correct across
+  DST. `range=day` (5-minute buckets) aggregates raw rows with each row's own
+  offset; zones whose offset is not a whole hour still use raw SQL.
 - The Pro API key stays server-side (secret); the site only calls `/api/*`.
 - WeatherXM only serves a **rolling ~7 day** history window, so this app is the
   archive: everything older than that lives in D1, and gaps left by a longer
@@ -65,6 +67,17 @@ curl -X POST localhost:8787/__scheduled   # fire the cron by hand
 Run the web UI against it: `cd ../web && npm run dev` (proxies `/api`).
 No key yet? `npm run seed` generates demo data into the **local** D1.
 
+## Tests
+```bash
+npm test            # from the repo root, or `npm test` in worker/ or web/
+npm run typecheck    # both packages
+```
+The suite uses Node's built-in test runner; `scripts/test.mjs` bundles the
+TypeScript tests with the esbuild already installed in `worker/`, so there are no
+extra dependencies. It covers DST bucketing (spring-forward and fall-back days),
+station-time chart labels, and the clear-sky/cloud-cover model. CI runs the same
+commands plus a web build and `wrangler deploy --dry-run`.
+
 ## Deploy
 ```bash
 cd worker
@@ -72,7 +85,8 @@ npm run db:apply                    # schema against the remote D1
 npx wrangler secret put WXM_API_KEY
 npx wrangler secret put ADMIN_TOKEN
 npx wrangler secret list            # confirm both are actually there
-# wrangler.jsonc: database_id, WXM_STATION_ID (deviceId), WXM_TZ_OFFSET (minutes)
+# wrangler.jsonc: database_id, WXM_STATION_ID (deviceId),
+#   WXM_TZ (IANA zone, e.g. Europe/Zagreb), WXM_TZ_OFFSET (fallback minutes)
 cd ../web && npm run build && cd ../worker   # vite writes into worker/dist
 npx wrangler deploy                 # must print: schedule: 0 * * * *
 npm run backfill -- 6               # fill the available history window
@@ -86,7 +100,7 @@ is not published yet (`not-published`), or a real error occurred.
 ## API
 | Route | Purpose |
 |---|---|
-| `GET /api/series?range=day\|week\|month\|year` | chart-ready series: 5 min / 1 h / 1 h / 1 day buckets |
+| `GET /api/series?range=day\|week\|month\|year` | chart-ready series: 5 min / 1 h / 1 h / 1 day buckets; includes `tzOffset` and `timeZone` for station-local labels |
 | `GET /api/latest` | newest observation, row count, `lastIngest`, `lastRowWritten` |
 | `GET /api/health` | `ok` is derived from data staleness (≤120 min), plus `lastObs`, `lastIngestAt`, `historyNextDay` |
 | `POST /api/admin/ingest` | one cron run now (Bearer `ADMIN_TOKEN`) |
@@ -94,6 +108,11 @@ is not published yet (`not-published`), or a real error occurred.
 
 `/api/health` deliberately reports `ok:false` while the station feed is stale —
 a Worker that keeps firing its cron but cannot reach WeatherXM is not healthy.
+
+Every response (API and static assets) carries a CSP, HSTS, `nosniff`,
+frame/referrer and permissions policy. The dashboard lazy-loads ECharts into a
+separate chunk, labels each chart for screen readers, and has a skip link and
+visible keyboard focus. `LICENSE` is MIT.
 
 ## Updating
 - Pro API schema changes → fix `mapObservation()` in `worker/src/ingest.ts`.

@@ -1,7 +1,11 @@
-import { ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, ReactNode, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { fetchLatest, fetchSeries, LatestResult, Range, SeriesPoint, SeriesResult } from './api';
 import { CHARTS } from './metrics';
-import { TimeChart } from './TimeChart';
+import { fmtStamp } from './chartData';
+
+// ECharts is most of the bundle, so keep it out of the initial download. The
+// chart wrapper (and the library) load once, in parallel with the first API call.
+const TimeChart = lazy(() => import('./TimeChart').then((m) => ({ default: m.TimeChart })));
 
 const RANGES: { id: Range; label: string }[] = [
   { id: 'day', label: 'Day' },
@@ -35,11 +39,6 @@ function decorate(points: SeriesPoint[], bucketMinutes: number): SeriesPoint[] {
   });
 }
 
-function fmtTime(epochMs: number, tzOffsetMinutes: number): string {
-  const d = new Date(epochMs + tzOffsetMinutes * 60_000);
-  return d.toISOString().slice(5, 16).replace('T', ' ');
-}
-
 interface CardProps {
   label: string;
   value: string;
@@ -68,6 +67,7 @@ function WindArrow({ deg }: { deg: number | null }) {
       width="20"
       height="20"
       style={{ transform: `rotate(${deg}deg)`, marginLeft: 6 }}
+      role="img"
       aria-label={`wind direction ${Math.round(deg)}°`}
     >
       <path d="M12 3 L16 15 L12 12.5 L8 15 Z" fill="#3d7dd8" />
@@ -131,12 +131,15 @@ export default function App() {
 
   return (
     <div className="page">
+      <a className="skip-link" href="#main">
+        Skip to content
+      </a>
       <header className="header">
         <div>
           <h1>Weather Station</h1>
           {latest?.latest && (
             <div className="muted">
-              Last reading {fmtTime(latest.latest.tsEpoch, latest.tzOffset)}
+              Last reading {fmtStamp(latest.latest.tsEpoch, latest.timeZone ?? null, latest.tzOffset)}
               {latest.lastIngest ? ` · last pull ${latest.lastIngest.slice(5, 16).replace('T', ' ')}` : ''}
             </div>
           )}
@@ -144,11 +147,12 @@ export default function App() {
         <div className="header-right">
           {offline && <span className="badge badge-offline">station offline</span>}
           {!offline && latest?.latest && <span className="badge badge-ok">live</span>}
-          <nav className="tabs">
+          <nav className="tabs" aria-label="Chart time range">
             {RANGES.map((r) => (
               <button
                 key={r.id}
                 className={`tab ${r.id === range ? 'tab-active' : ''}`}
+                aria-pressed={r.id === range}
                 onClick={() => setRange(r.id)}
               >
                 {r.label}
@@ -158,63 +162,80 @@ export default function App() {
         </div>
       </header>
 
-      {error && <div className="error">{error}</div>}
-
-      {noData && (
-        <div className="setup">
-          <h2>No data yet</h2>
-          <p>
-            The Worker pulls from the WeatherXM Pro API once an hour. WeatherXM only exposes the last 7 days
-            of history, so backfill at most 6 days and let the Worker accumulate the rest:
-          </p>
-          <pre>curl -X POST "https://YOUR-WORKER/api/admin/backfill?days=6" -H "Authorization: Bearer $ADMIN_TOKEN"</pre>
-          <p className="muted">See README.md for the full setup.</p>
-        </div>
-      )}
-
-      {latest?.latest && (
-        <section className="cards">
-          <Card
-            label="Temperature"
-            value={`${fmt1(latest.latest.temp)} °C`}
-            sub={`feels ${fmt1(latest.latest.feels_like)}° · dew ${fmt1(latest.latest.dew_point)}°`}
-          />
-          <Card label="Humidity" value={`${fmt0(latest.latest.humidity)} %`} />
-          <Card
-            label="Wind"
-            value={`${fmt1(latest.latest.wind_speed)} m/s`}
-            sub={`gusts ${fmt1(latest.latest.wind_gust)} m/s`}
-            extra={<WindArrow deg={latest.latest.wind_dir} />}
-          />
-          <Card label="Pressure" value={`${fmt1(latest.latest.pressure)} hPa`} />
-          <Card label="Precipitation" value={`${fmt2(latest.latest.precip_rate)} mm/h`} sub={latest.latest.condition ?? undefined} />
-          <Card label="UV index" value={fmt1(latest.latest.uv_index)} />
-          <Card label="Solar" value={`${fmt0(latest.latest.solar_irradiance)} W/m²`} />
-          <Card
-            label="Cloud cover"
-            value={`${fmt0(latest.cloudCoverDerived)} %`}
-            sub="derived from solar irradiance"
-          />
-        </section>
-      )}
-
-      <section className={`charts ${loadingSeries ? 'loading' : ''}`}>
-        {CHARTS.map((c) => (
-          <div className="chart-box" key={c.id}>
-            <div className="chart-title">
-              {c.title}
-              {c.unit ? <span className="muted"> ({c.unit})</span> : null}
-              {c.note ? <span className="chart-note">{c.note}</span> : null}
-            </div>
-            <TimeChart
-              def={c}
-              points={points}
-              bucketMinutes={series?.bucketMinutes ?? 5}
-              tzOffset={series?.tzOffset ?? 0}
-            />
+      <main id="main">
+        {error && (
+          <div className="error" role="alert">
+            {error}
           </div>
-        ))}
-      </section>
+        )}
+
+        {noData && (
+          <div className="setup">
+            <h2>No data yet</h2>
+            <p>
+              The Worker pulls from the WeatherXM Pro API once an hour. WeatherXM only exposes the last 7 days
+              of history, so backfill at most 6 days and let the Worker accumulate the rest:
+            </p>
+            <pre>curl -X POST "https://YOUR-WORKER/api/admin/backfill?days=6" -H "Authorization: Bearer $ADMIN_TOKEN"</pre>
+            <p className="muted">See README.md for the full setup.</p>
+          </div>
+        )}
+
+        {latest?.latest && (
+          <section className="cards">
+            <Card
+              label="Temperature"
+              value={`${fmt1(latest.latest.temp)} °C`}
+              sub={`feels ${fmt1(latest.latest.feels_like)}° · dew ${fmt1(latest.latest.dew_point)}°`}
+            />
+            <Card label="Humidity" value={`${fmt0(latest.latest.humidity)} %`} />
+            <Card
+              label="Wind"
+              value={`${fmt1(latest.latest.wind_speed)} m/s`}
+              sub={`gusts ${fmt1(latest.latest.wind_gust)} m/s`}
+              extra={<WindArrow deg={latest.latest.wind_dir} />}
+            />
+            <Card label="Pressure" value={`${fmt1(latest.latest.pressure)} hPa`} />
+            <Card
+              label="Precipitation"
+              value={`${fmt2(latest.latest.precip_rate)} mm/h`}
+              sub={latest.latest.condition ?? undefined}
+            />
+            <Card label="UV index" value={fmt1(latest.latest.uv_index)} />
+            <Card label="Solar" value={`${fmt0(latest.latest.solar_irradiance)} W/m²`} />
+            <Card
+              label="Cloud cover"
+              value={`${fmt0(latest.cloudCoverDerived)} %`}
+              sub="derived from solar irradiance"
+            />
+          </section>
+        )}
+
+        <section
+          className={`charts ${loadingSeries ? 'loading' : ''}`}
+          aria-label="Weather charts"
+          aria-busy={loadingSeries}
+        >
+          <Suspense fallback={<div className="charts-loading">Loading charts…</div>}>
+            {CHARTS.map((c) => (
+              <div className="chart-box" key={c.id}>
+                <h2 className="chart-title">
+                  {c.title}
+                  {c.unit ? <span className="muted"> ({c.unit})</span> : null}
+                  {c.note ? <span className="chart-note">{c.note}</span> : null}
+                </h2>
+                <TimeChart
+                  def={c}
+                  points={points}
+                  bucketMinutes={series?.bucketMinutes ?? 5}
+                  timeZone={series?.timeZone ?? null}
+                  tzOffset={series?.tzOffset ?? 0}
+                />
+              </div>
+            ))}
+          </Suspense>
+        </section>
+      </main>
     </div>
   );
 }

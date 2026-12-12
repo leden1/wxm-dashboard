@@ -2,8 +2,9 @@ import { useEffect, useRef } from 'react';
 import * as echarts from 'echarts/core';
 import { BarChart, LineChart } from 'echarts/charts';
 import type { BarSeriesOption, LineSeriesOption } from 'echarts/charts';
-import { DataZoomComponent, GridComponent, LegendComponent, TooltipComponent } from 'echarts/components';
+import { AriaComponent, DataZoomComponent, GridComponent, LegendComponent, TooltipComponent } from 'echarts/components';
 import type {
+  AriaComponentOption,
   DataZoomComponentOption,
   GridComponentOption,
   LegendComponentOption,
@@ -19,28 +20,79 @@ type ChartOption = ComposeOption<
   | TooltipComponentOption
   | LegendComponentOption
   | DataZoomComponentOption
+  | AriaComponentOption
 >;
 import { SeriesPoint } from './api';
 import { ChartDef } from './metrics';
-import { fmtAxis, seriesData } from './chartData';
+import { fmtAxis, fmtStamp, seriesData } from './chartData';
 
-echarts.use([BarChart, LineChart, GridComponent, DataZoomComponent, LegendComponent, TooltipComponent, CanvasRenderer]);
+echarts.use([
+  BarChart,
+  LineChart,
+  AriaComponent,
+  GridComponent,
+  DataZoomComponent,
+  LegendComponent,
+  TooltipComponent,
+  CanvasRenderer,
+]);
 
 interface Props {
   def: ChartDef;
   points: SeriesPoint[];
   bucketMinutes: number;
-  /** Station UTC offset; the chart renders wall-clock time for the station. */
+  /** IANA zone for station wall-clock labels; null falls back to `tzOffset`. */
+  timeZone: string | null;
+  /** Station UTC offset in minutes, used only when `timeZone` is null. */
   tzOffset: number;
 }
 
 const AXIS_TEXT = '#6b7280';
 const SPLIT_LINE = '#e5e7eb';
 
-function buildOption(def: ChartDef, points: SeriesPoint[], bucketMinutes: number, tzOffset: number): ChartOption {
+type TooltipParams = Parameters<Exclude<NonNullable<TooltipComponentOption['formatter']>, string>>[0];
+
+function tooltipHtml(
+  params: TooltipParams,
+  def: ChartDef,
+  timeZone: string | null,
+  tzOffset: number,
+): string {
+  const list = Array.isArray(params) ? params : [params];
+  if (list.length === 0) return '';
+
+  const first = list[0];
+  const rawX = Array.isArray(first.value) ? first.value[0] : first.name;
+  const x = typeof rawX === 'number' ? rawX : Number(rawX);
+  const header = Number.isFinite(x) ? fmtStamp(x, timeZone, tzOffset) : String(rawX ?? '');
+  let html = `<div style="font-size:11px;color:${AXIS_TEXT};margin-bottom:4px">${header}</div>`;
+  for (const p of list) {
+    const v = Array.isArray(p.value) ? p.value[1] : p.value;
+    const shown =
+      typeof v === 'number' && Number.isFinite(v) ? `${v} ${def.unit}`.trim() : '–';
+    html += `<div style="display:flex;justify-content:space-between;gap:18px"><span>${p.marker ?? ''}${p.seriesName ?? ''}</span><span>${shown}</span></div>`;
+  }
+  return html;
+}
+
+function buildOption(
+  def: ChartDef,
+  points: SeriesPoint[],
+  bucketMinutes: number,
+  timeZone: string | null,
+  tzOffset: number,
+): ChartOption {
   return {
     useUTC: true,
     animation: false,
+    aria: {
+      enabled: true,
+      // ECharts' generated label dumps raw values (and "NaN"); a short summary
+      // is more useful to a screen reader.
+      label: {
+        description: `${def.title} chart. Series: ${def.series.map((s) => s.name).join(', ')}.`,
+      },
+    },
     grid: { left: 8, right: 12, top: 34, bottom: 8, containLabel: true },
     legend: {
       top: 0,
@@ -52,9 +104,16 @@ function buildOption(def: ChartDef, points: SeriesPoint[], bucketMinutes: number
     },
     tooltip: {
       trigger: 'axis',
-      axisPointer: { type: 'line', lineStyle: { color: '#c3c9d4' } },
+      axisPointer: {
+        type: 'line',
+        lineStyle: { color: '#c3c9d4' },
+        label: {
+          formatter: (params: { value: number | string | Date }) =>
+            fmtStamp(Number(params.value), timeZone, tzOffset),
+        },
+      },
       textStyle: { fontSize: 12 },
-      valueFormatter: (v) => (v === null || v === undefined ? '–' : `${v} ${def.unit}`.trim()),
+      formatter: (params) => tooltipHtml(params, def, timeZone, tzOffset),
     },
     xAxis: {
       type: 'time',
@@ -62,7 +121,7 @@ function buildOption(def: ChartDef, points: SeriesPoint[], bucketMinutes: number
         color: AXIS_TEXT,
         fontSize: 10,
         hideOverlap: true,
-        formatter: (value: number) => fmtAxis(value, bucketMinutes),
+        formatter: (value: number) => fmtAxis(value, bucketMinutes, timeZone, tzOffset),
       },
       axisLine: { lineStyle: { color: SPLIT_LINE } },
       axisTick: { show: false },
@@ -80,7 +139,7 @@ function buildOption(def: ChartDef, points: SeriesPoint[], bucketMinutes: number
     series: def.series.map((s) => ({
       name: s.name,
       type: s.type,
-      data: seriesData(points, s.key, bucketMinutes, tzOffset),
+      data: seriesData(points, s.key, bucketMinutes),
       showSymbol: points.length <= 300,
       symbolSize: 4,
       smooth: s.smooth,
@@ -98,7 +157,7 @@ function buildOption(def: ChartDef, points: SeriesPoint[], bucketMinutes: number
   };
 }
 
-export function TimeChart({ def, points, bucketMinutes, tzOffset }: Props) {
+export function TimeChart({ def, points, bucketMinutes, timeZone, tzOffset }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const chartRef = useRef<EChartsType | null>(null);
 
@@ -122,8 +181,10 @@ export function TimeChart({ def, points, bucketMinutes, tzOffset }: Props) {
   }, []);
 
   useEffect(() => {
-    chartRef.current?.setOption(buildOption(def, points, bucketMinutes, tzOffset), { notMerge: true });
-  }, [def, points, bucketMinutes, tzOffset]);
+    chartRef.current?.setOption(buildOption(def, points, bucketMinutes, timeZone, tzOffset), {
+      notMerge: true,
+    });
+  }, [def, points, bucketMinutes, timeZone, tzOffset]);
 
-  return <div className="chart" ref={ref} />;
+  return <div className="chart" ref={ref} role="img" aria-label={`${def.title} chart`} />;
 }

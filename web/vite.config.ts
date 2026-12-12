@@ -6,6 +6,8 @@ export default defineConfig({
   build: {
     outDir: '../worker/dist',
     emptyOutDir: true,
+    // ECharts is lazy-loaded into its own chunk; this is expected, not a warning.
+    chunkSizeWarningLimit: 650,
   },
   server: {
     proxy: {

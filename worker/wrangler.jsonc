@@ -10,7 +10,8 @@
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
-    "not_found_handling": "single-page-application"
+    "not_found_handling": "single-page-application",
+    "run_worker_first": true
   },
   "d1_databases": [
     {
@@ -23,6 +24,7 @@
     "crons": ["0 * * * *"]
   },
   "vars": {
+    "WXM_TZ": "Europe/Zagreb",
     "WXM_TZ_OFFSET": "60",
     "WXM_STATION_NAME": "Beautiful Stone Water",
     "WXM_STATION_ID": "00000000-0000-1000-8000-000000000000",

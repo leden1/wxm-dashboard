@@ -1,0 +1,14 @@
+{
+  "name": "wxm",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20.19"
+  },
+  "scripts": {
+    "test": "node scripts/test.mjs",
+    "typecheck": "npm --prefix worker run typecheck && npm --prefix web run typecheck",
+    "build": "npm --prefix web run build"
+  }
+}

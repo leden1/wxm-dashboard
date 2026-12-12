@@ -14,7 +14,8 @@
     "seed": "node scripts/gen-fixture.mjs && wrangler d1 execute wxm --local --file=./fixtures/sample.sql",
     "ingest": "node scripts/admin-call.mjs ingest",
     "backfill": "node scripts/admin-call.mjs backfill",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node ../scripts/test.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261120.1",

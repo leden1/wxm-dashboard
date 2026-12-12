@@ -1,6 +1,7 @@
 export type Range = 'day' | 'week' | 'month' | 'year';
 
 export interface SeriesPoint {
+  /** True UTC instant of the bucket start. */
   ts: number;
   label: string;
   [metric: string]: number | string | null | undefined;
@@ -9,7 +10,10 @@ export interface SeriesPoint {
 export interface SeriesResult {
   range: Range;
   bucketMinutes: number;
+  /** Offset (minutes) in effect now; fallback when `timeZone` is null. */
   tzOffset: number;
+  /** IANA zone for station wall-clock labels across DST, or null. */
+  timeZone: string | null;
   points: SeriesPoint[];
 }
 
@@ -48,6 +52,8 @@ export interface LatestResult {
   lastRowWritten?: string | null;
   count: number;
   tzOffset: number;
+  /** IANA zone for station wall-clock labels across DST, or null. */
+  timeZone: string | null;
   stationId: string;
 }
 
