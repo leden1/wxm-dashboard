@@ -4,7 +4,7 @@
 
 | Thing | State |
 |---|---|
-| Worker | Deployed `bac16e0c-354d-4d6a-8adc-b6804bacec11`. `npm test` 22/22, both typechecks clean, web build clean. |
+| Worker | Deployed `854be39f-adee-43e4-89d7-3601e98a5a03`. `npm test` 25/25, both typechecks clean, web build clean. |
 | Production health | `ok:true`; **17,423 observation rows**; `station:"Beautiful Stone Water"`, `location:"Croatia"`; no `stationId` exposed. |
 | Chart ranges | `day` = trailing **24 h**, hourly buckets (the current day is only sampled hourly). `week|month|year` read `hourly_rollups` and regroup UTC hours into station-local buckets. |
 | Rainfall | Derived only from accumulator deltas (`MAX(precip_accum) − MIN(...)` / adjacent readings). Missing intervals return `precip_mm:null`, which the chart renders as a gap. Production week/month now total **14.73 mm**, matching the accumulator rise; it used to show 35.57 mm from summing instantaneous rates. |
@@ -12,7 +12,8 @@
 | Charts refresh | `/api/series` is re-fetched every 5 minutes (same as `/api/latest`), and the page shows “Charts updated HH:MM”. Previously charts only loaded on range change. |
 | Partial history | Month/Year show “Partial …: archive starts YYYY-MM-DD” because collection began 2026-11-30, while the range starts earlier. |
 | Privacy | Public payloads expose the friendly station name and broad country/region only. Exact coordinates stay in Worker config for the cloud-cover model. |
-| Tests / CI | 22 Node tests, including accumulator gaps/resets, rollup baselines, and the history camelCase → snake_case mapping. CI still needs a git remote to run. |
+| Tests / CI | 25 Node tests, including accumulator gaps/resets, rollup baselines, the history camelCase → snake_case mapping, and theme resolution. CI still needs a git remote to run. |
+| Theme | Follows the OS preference on first visit; a header toggle persists light/dark in `localStorage`. `theme-init.js` sets the first paint (CSP-safe external script), and charts re-render with theme-aware axis, grid and tooltip colours. |
 | Git remote | **None yet.** |
 
 ## What this review round changed
@@ -22,6 +23,14 @@
 3. **Silent archive blanking**: WeatherXM history switched from camelCase to snake_case on 2026-12-06. `mapHistory()` read only camelCase, so temperature/wind/dew/UV/solar history went null for a week. It now reads both shapes; a regression test pins both. Days 2026-12-06…11 were re-backfilled (8,640 rows) and rollups rebuilt.
 4. **Display**: dynamic station title, broad location, partial-history note, chart refresh + updated time, full local date/time in tooltips.
 5. **Privacy**: removed `stationId` from `/api/latest` and `/api/health`; added `WXM_STATION_LOCATION` (`Croatia`).
+
+## Dark mode (2026-12-12, after the review round)
+
+- `:root` colours became CSS variables with a `[data-theme='dark']` override; badges, errors, code blocks and coverage notes all follow it.
+- `web/public/theme-init.js` resolves saved choice → OS preference before first paint, so there is no flash. It is an external file because the CSP is `script-src 'self'`.
+- The header toggle writes `wxm-theme` to `localStorage`; `resolveTheme()`/`toggleTheme()` are pure and covered by three tests.
+- ECharts is canvas-based, so `TimeChart` takes a `theme` prop and redraws axis labels, split lines, legend text, tooltips, axis pointer and the data-zoom slider in matching colours.
+- Verified headless with emulated `prefers-color-scheme: dark`: body `rgb(15,20,28)`, cards `rgb(22,29,41)`, eight charts, toggle and reload persistence both work. Screenshots checked in light and dark.
 
 ---
 

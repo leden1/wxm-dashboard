@@ -126,7 +126,11 @@ a Worker that keeps firing its cron but cannot reach WeatherXM is not healthy.
 Every response (API and static assets) carries a CSP, HSTS, `nosniff`,
 frame/referrer and permissions policy. The dashboard lazy-loads ECharts into a
 separate chunk, labels each chart for screen readers, and has a skip link and
-visible keyboard focus. `LICENSE` is MIT.
+visible keyboard focus. It follows the OS light/dark preference on first visit;
+the header toggle stores an explicit choice in `localStorage`, and charts redraw
+with matching axis/tooltip colours. `web/public/theme-init.js` sets the theme
+before first paint (an external script, so the `script-src 'self'` CSP holds).
+`LICENSE` is MIT.
 
 ## Updating
 - Pro API schema changes → fix `mapLatest()` / `mapHistory()` in

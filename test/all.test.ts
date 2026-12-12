@@ -2,4 +2,5 @@
 import './series.test';
 import './chartData.test';
 import './ingest.test';
+import './theme.test';
 import './solar.test';

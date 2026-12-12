@@ -2,6 +2,7 @@ import { lazy, ReactNode, Suspense, useCallback, useEffect, useMemo, useState } 
 import { fetchLatest, fetchSeries, LatestResult, Range, SeriesPoint, SeriesResult } from './api';
 import { CHARTS } from './metrics';
 import { fmtClock, fmtDay, fmtStamp } from './chartData';
+import { THEME_COLORS, THEME_STORAGE_KEY, Theme, resolveTheme, toggleTheme } from './theme';
 
 // ECharts is most of the bundle, so keep it out of the initial download. The
 // chart wrapper (and the library) load once, in parallel with the first API call.
@@ -22,6 +23,31 @@ const OFFLINE_AFTER_MS = 120 * 60_000;
 
 function n(v: number | string | null | undefined): number | null {
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+function storedTheme(): string | null {
+  try {
+    return localStorage.getItem(THEME_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function SunIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+    </svg>
+  );
+}
+
+function MoonIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+      <path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z" />
+    </svg>
+  );
 }
 
 function decorate(points: SeriesPoint[]): SeriesPoint[] {
@@ -76,6 +102,9 @@ function WindArrow({ deg }: { deg: number | null }) {
 
 export default function App() {
   const [range, setRange] = useState<Range>('week');
+  const [theme, setTheme] = useState<Theme>(() =>
+    resolveTheme(storedTheme(), window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false),
+  );
   const [latest, setLatest] = useState<LatestResult | null>(null);
   const [series, setSeries] = useState<SeriesResult | null>(null);
   const [loadingSeries, setLoadingSeries] = useState(false);
@@ -152,6 +181,25 @@ export default function App() {
     document.title = `${station} · Weather`;
   }, [station]);
 
+  // `theme-init.js` already set the first paint; this keeps the document in
+  // sync on toggle and updates the browser chrome colour.
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute('content', THEME_COLORS[theme]);
+  }, [theme]);
+
+  const flipTheme = () => {
+    const next = toggleTheme(theme);
+    setTheme(next);
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, next);
+    } catch {
+      // Storage disabled: the choice still applies for this page load.
+    }
+  };
+
   return (
     <div className="page">
       <a className="skip-link" href="#main">
@@ -183,6 +231,15 @@ export default function App() {
               </button>
             ))}
           </nav>
+          <button
+            type="button"
+            className="theme-toggle"
+            onClick={flipTheme}
+            aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
+            title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
+          >
+            {theme === 'dark' ? <SunIcon /> : <MoonIcon />}
+          </button>
         </div>
       </header>
 
@@ -262,6 +319,7 @@ export default function App() {
                   bucketMinutes={series?.bucketMinutes ?? 5}
                   timeZone={series?.timeZone ?? null}
                   tzOffset={series?.tzOffset ?? 0}
+                  theme={theme}
                 />
               </div>
             ))}

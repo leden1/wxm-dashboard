@@ -25,6 +25,7 @@ type ChartOption = ComposeOption<
 import { SeriesPoint } from './api';
 import { ChartDef } from './metrics';
 import { fmtAxis, fmtDateTime, seriesData } from './chartData';
+import type { Theme } from './theme';
 
 echarts.use([
   BarChart,
@@ -45,10 +46,37 @@ interface Props {
   timeZone: string | null;
   /** Station UTC offset in minutes, used only when `timeZone` is null. */
   tzOffset: number;
+  /** Canvas charts do not inherit CSS colours, so the theme is passed explicitly. */
+  theme: Theme;
 }
 
-const AXIS_TEXT = '#6b7280';
-const SPLIT_LINE = '#e5e7eb';
+interface ChartColors {
+  axisText: string;
+  splitLine: string;
+  tooltipBg: string;
+  tooltipBorder: string;
+  tooltipText: string;
+  zoomFill: string;
+}
+
+const CHART_COLORS: Record<Theme, ChartColors> = {
+  light: {
+    axisText: '#6b7280',
+    splitLine: '#e5e7eb',
+    tooltipBg: '#ffffff',
+    tooltipBorder: '#d7dbe2',
+    tooltipText: '#1f2430',
+    zoomFill: 'rgba(47, 111, 216, 0.12)',
+  },
+  dark: {
+    axisText: '#94a3b8',
+    splitLine: '#263041',
+    tooltipBg: '#1b2432',
+    tooltipBorder: '#334155',
+    tooltipText: '#e8edf5',
+    zoomFill: 'rgba(75, 142, 240, 0.22)',
+  },
+};
 
 type TooltipParams = Parameters<Exclude<NonNullable<TooltipComponentOption['formatter']>, string>>[0];
 
@@ -57,6 +85,7 @@ function tooltipHtml(
   def: ChartDef,
   timeZone: string | null,
   tzOffset: number,
+  colors: ChartColors,
 ): string {
   const list = Array.isArray(params) ? params : [params];
   if (list.length === 0) return '';
@@ -65,7 +94,7 @@ function tooltipHtml(
   const rawX = Array.isArray(first.value) ? first.value[0] : first.name;
   const x = typeof rawX === 'number' ? rawX : Number(rawX);
   const header = Number.isFinite(x) ? fmtDateTime(x, timeZone, tzOffset) : String(rawX ?? '');
-  let html = `<div style="font-size:11px;color:${AXIS_TEXT};margin-bottom:4px">${header}</div>`;
+  let html = `<div style="font-size:11px;color:${colors.axisText};margin-bottom:4px">${header}</div>`;
   for (const p of list) {
     const v = Array.isArray(p.value) ? p.value[1] : p.value;
     const shown =
@@ -81,7 +110,9 @@ function buildOption(
   bucketMinutes: number,
   timeZone: string | null,
   tzOffset: number,
+  theme: Theme,
 ): ChartOption {
+  const colors = CHART_COLORS[theme];
   return {
     useUTC: true,
     animation: false,
@@ -100,41 +131,66 @@ function buildOption(
       icon: 'roundRect',
       itemWidth: 10,
       itemHeight: 4,
-      textStyle: { color: AXIS_TEXT, fontSize: 11 },
+      textStyle: { color: colors.axisText, fontSize: 11 },
     },
     tooltip: {
       trigger: 'axis',
+      backgroundColor: colors.tooltipBg,
+      borderColor: colors.tooltipBorder,
       axisPointer: {
         type: 'line',
-        lineStyle: { color: '#c3c9d4' },
+        lineStyle: { color: colors.tooltipBorder },
         label: {
           formatter: (params: { value: number | string | Date }) =>
             fmtDateTime(Number(params.value), timeZone, tzOffset),
+          backgroundColor: colors.tooltipBg,
+          borderColor: colors.tooltipBorder,
+          color: colors.tooltipText,
         },
       },
-      textStyle: { fontSize: 12 },
-      formatter: (params) => tooltipHtml(params, def, timeZone, tzOffset),
+      textStyle: { fontSize: 12, color: colors.tooltipText },
+      formatter: (params) => tooltipHtml(params, def, timeZone, tzOffset, colors),
     },
     xAxis: {
       type: 'time',
       axisLabel: {
-        color: AXIS_TEXT,
+        color: colors.axisText,
         fontSize: 10,
         hideOverlap: true,
         formatter: (value: number) => fmtAxis(value, bucketMinutes, timeZone, tzOffset),
       },
-      axisLine: { lineStyle: { color: SPLIT_LINE } },
+      axisLine: { lineStyle: { color: colors.splitLine } },
       axisTick: { show: false },
     },
     yAxis: {
       type: 'value',
       scale: true,
-      axisLabel: { color: AXIS_TEXT, fontSize: 10 },
-      splitLine: { lineStyle: { color: SPLIT_LINE } },
+      axisLabel: { color: colors.axisText, fontSize: 10 },
+      splitLine: { lineStyle: { color: colors.splitLine } },
     },
     dataZoom: [
       { type: 'inside', xAxisIndex: 0 },
-      { type: 'slider', xAxisIndex: 0, height: 18, bottom: 2, brushSelect: false },
+      {
+        type: 'slider',
+        xAxisIndex: 0,
+        height: 18,
+        bottom: 2,
+        brushSelect: false,
+        borderColor: 'transparent',
+        backgroundColor: 'transparent',
+        fillerColor: colors.zoomFill,
+        handleStyle: { color: colors.axisText },
+        moveHandleStyle: { color: colors.axisText },
+        textStyle: { color: colors.axisText, fontSize: 10 },
+        dataBackground: {
+          lineStyle: { color: colors.splitLine },
+          areaStyle: { color: colors.splitLine, opacity: 0.45 },
+        },
+        selectedDataBackground: {
+          lineStyle: { color: colors.axisText },
+          areaStyle: { color: colors.axisText, opacity: 0.2 },
+        },
+      },
     ],
     series: def.series.map((s) => ({
       name: s.name,
@@ -157,7 +213,7 @@ function buildOption(
   };
 }
 
-export function TimeChart({ def, points, bucketMinutes, timeZone, tzOffset }: Props) {
+export function TimeChart({ def, points, bucketMinutes, timeZone, tzOffset, theme }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const chartRef = useRef<EChartsType | null>(null);
 
@@ -181,10 +237,10 @@ export function TimeChart({ def, points, bucketMinutes, timeZone, tzOffset }: Pr
   }, []);
 
   useEffect(() => {
-    chartRef.current?.setOption(buildOption(def, points, bucketMinutes, timeZone, tzOffset), {
+    chartRef.current?.setOption(buildOption(def, points, bucketMinutes, timeZone, tzOffset, theme), {
       notMerge: true,
     });
-  }, [def, points, bucketMinutes, timeZone, tzOffset]);
+  }, [def, points, bucketMinutes, timeZone, tzOffset, theme]);
 
   return <div className="chart" ref={ref} role="img" aria-label={`${def.title} chart`} />;
 }

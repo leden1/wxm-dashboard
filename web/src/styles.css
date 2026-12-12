@@ -1,10 +1,41 @@
 :root {
+  color-scheme: light;
   --bg: #f7f8fa;
   --fg: #1f2430;
   --muted: #6b7280;
   --card: #ffffff;
+  --card-subtle: #f2f4f8;
   --border: #e3e6eb;
   --accent: #2f6fd8;
+  --accent-fg: #ffffff;
+  --ok-bg: #e2f3e8;
+  --ok-fg: #1d7a44;
+  --offline-bg: #fdeaea;
+  --offline-fg: #b3261e;
+  --error-bg: #fdeaea;
+  --error-fg: #8c1d18;
+  --error-border: #f3c4c1;
+  --coverage: #8a5a00;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #0f141c;
+  --fg: #e8edf5;
+  --muted: #94a3b8;
+  --card: #161d29;
+  --card-subtle: #0b1119;
+  --border: #2a3444;
+  --accent: #4b8ef0;
+  --accent-fg: #0b1220;
+  --ok-bg: #123326;
+  --ok-fg: #6ee7a8;
+  --offline-bg: #3a1719;
+  --offline-fg: #ff9a96;
+  --error-bg: #3a1719;
+  --error-fg: #ffb4b0;
+  --error-border: #5c2528;
+  --coverage: #e5b567;
 }
 
 * {
@@ -94,7 +125,32 @@ body {
 
 .tab-active {
   background: var(--accent);
-  color: #fff;
+  color: var(--accent-fg);
+}
+
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.theme-toggle:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.theme-toggle svg {
+  display: block;
+  width: 18px;
+  height: 18px;
 }
 
 .badge {
@@ -105,19 +161,19 @@ body {
 }
 
 .badge-ok {
-  background: #e2f3e8;
-  color: #1d7a44;
+  background: var(--ok-bg);
+  color: var(--ok-fg);
 }
 
 .badge-offline {
-  background: #fdeaea;
-  color: #b3261e;
+  background: var(--offline-bg);
+  color: var(--offline-fg);
 }
 
 .error {
-  background: #fdeaea;
-  color: #8c1d18;
-  border: 1px solid #f3c4c1;
+  background: var(--error-bg);
+  color: var(--error-fg);
+  border: 1px solid var(--error-border);
   border-radius: 8px;
   padding: 10px 14px;
   margin-bottom: 16px;
@@ -132,7 +188,7 @@ body {
 }
 
 .setup pre {
-  background: #f2f4f8;
+  background: var(--card-subtle);
   border-radius: 8px;
   padding: 12px;
   overflow-x: auto;
@@ -184,11 +240,12 @@ body {
 }
 
 .coverage {
-  color: #8a5a00;
+  color: var(--coverage);
 }
 
 .charts {
-  display: grid;  grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
   gap: 12px;
   transition: opacity 0.15s;
 }
@@ -214,6 +271,14 @@ body {
   margin: 0 0 4px;
   font-weight: 600;
   font-size: 13px;
+}
+
+.chart-note {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
 }
 
 .chart {
