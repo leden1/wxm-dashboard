@@ -90,11 +90,11 @@ tabs, inline nav hidden, and the auto-fit card grid.
 | Charts refresh | `/api/series` is re-fetched every 5 minutes while the tab is visible (paused when `document.hidden`, one refresh on return), and the page shows “Charts updated HH:MM”. Edge TTLs are 300/900/3600 s for day-week/month/year. |
 | Quota guards | WeatherXM calls are counted in `settings.wxm_calls_YYYY-MM` and surfaced by `/api/health` (calendar-month indicator; the API advertises a 30-day window); a 404/5xx history day backs off 3 h; admin backfill is one day per call; `robots.txt` disallows crawlers. |
 | Partial history | Month/Year show “Partial …: archive starts YYYY-MM-DD” because collection began 2026-11-30, while the range starts earlier. |
-| Privacy | Public payloads expose the friendly station name and broad country/region only. Exact coordinates stay in Worker config for the cloud-cover model. |
-| Tests / CI | 32 Node tests, including accumulator gaps/resets, rollup baselines, the history camelCase → snake_case mapping, theme resolution, UTC-offset caching across DST, canonical cache keys, and retry backoff. CI still needs a git remote to run. |
+| Privacy | Public payloads expose the friendly station name and broad country/region only. The station deviceId and exact coordinates are Worker **secrets** (`wrangler secret put`), never in the repo. |
+| Tests / CI | 32 Node tests, including accumulator gaps/resets, rollup baselines, the history camelCase → snake_case mapping, theme resolution, UTC-offset caching across DST, canonical cache keys, and retry backoff. CI runs on GitHub Actions for every push/PR. |
 | Theme | Follows the OS preference on first visit; a header toggle persists light/dark in `localStorage`. `theme-init.js` sets the first paint (CSP-safe external script), and charts re-render with theme-aware axis, grid and tooltip colours. |
 | Mobile layout | ≤640px: live cards two per row, range tabs between the live data and the charts, title/badge/theme toggle in the header; no horizontal overflow from 320px up. |
-| Git remote | **None yet.** |
+| Git remote | `https://github.com/leden1/wxm-dashboard` (public). |
 
 ## What the 2026-12-12 review round changed
 
@@ -130,7 +130,7 @@ row counts are superseded by the table above.
 | Web | Lazy-loads ECharts in a separate chunk (initial JS **153 kB**, gzip 50 kB; was 729 kB). 8 charts render headless with no console/CSP errors. |
 | Hardening | CSP, HSTS, `nosniff`, frame and permissions headers on **every** response; chart aria summaries; skip link + focus styles; MIT `LICENSE`. |
 | Tests / CI | `npm test` ran 16 Node tests (DST bucketing, chart labels/gaps, solar/cloud model). `.github/workflows/ci.yml` runs typecheck + tests + web build + `wrangler deploy --dry-run`. |
-| Git remote | **None yet.** CI only runs after a remote is added and the repo is pushed. |
+| Git remote | `https://github.com/leden1/wxm-dashboard` (public); CI runs on each push. |
 
 ## State right now
 

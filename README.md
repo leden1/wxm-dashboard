@@ -1,5 +1,7 @@
 # wxm — WeatherXM station dashboard
 
+[![CI](https://github.com/leden1/wxm-dashboard/actions/workflows/ci.yml/badge.svg)](https://github.com/leden1/wxm-dashboard/actions/workflows/ci.yml)
+
 Self-contained weather dashboard on the Cloudflare **free tier**: a Worker
 pulls the WeatherXM **Pro API** on an hourly cron into a D1 (SQLite) database,
 and serves a React + ECharts site with day/week/month/year charts of every
