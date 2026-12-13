@@ -40,8 +40,20 @@ export function validTimeZone(zone: string | null | undefined): string | null {
   }
 }
 
-/** UTC offset of `zone` at `utcMs`, in minutes (positive east of UTC). */
-export function zoneOffsetMinutes(zone: string, utcMs: number): number {
+/**
+ * Offsets are cached per UTC hour: `formatToParts` is the dominant CPU cost in
+ * the day range (one call per 1-minute row), and the offset can only change at
+ * a transition. An hour is cached only when its first and last instants agree;
+ * the rare transition hour is recomputed per timestamp, which keeps fractional
+ * offsets (e.g. America/St_Johns, where DST starts at 05:30 UTC) exact. The cap
+ * keeps a long-lived isolate from growing forever; clearing only costs a
+ * recompute, never correctness.
+ */
+const offsetCache = new Map<string, Map<number, number>>();
+const MAX_CACHED_HOURS_PER_ZONE = 10_000;
+const HOUR_MS = 3_600_000;
+
+function computeZoneOffsetMinutes(zone: string, utcMs: number): number {
   const parts = formatterFor(zone).formatToParts(new Date(utcMs));
   const get = (type: string): number =>
     Number.parseInt(parts.find((p) => p.type === type)?.value ?? '', 10);
@@ -56,6 +68,30 @@ export function zoneOffsetMinutes(zone: string, utcMs: number): number {
   // formatToParts drops milliseconds, so compare against the truncated instant.
   const wholeSeconds = Math.floor(utcMs / 1000) * 1000;
   return Math.round((asUtc - wholeSeconds) / 60_000);
+}
+
+/** UTC offset of `zone` at `utcMs`, in minutes (positive east of UTC). */
+export function zoneOffsetMinutes(zone: string, utcMs: number): number {
+  const hourIndex = Math.floor(utcMs / HOUR_MS);
+  let byHour = offsetCache.get(zone);
+  if (!byHour) {
+    byHour = new Map();
+    offsetCache.set(zone, byHour);
+  }
+  const hit = byHour.get(hourIndex);
+  if (hit !== undefined) return hit;
+
+  const hourStart = hourIndex * HOUR_MS;
+  const startOffset = computeZoneOffsetMinutes(zone, hourStart);
+  const endOffset = computeZoneOffsetMinutes(zone, hourStart + HOUR_MS - 1);
+  if (startOffset !== endOffset) {
+    // A transition falls inside this hour, so the hour has no single offset.
+    return computeZoneOffsetMinutes(zone, utcMs);
+  }
+
+  if (byHour.size >= MAX_CACHED_HOURS_PER_ZONE) byHour.clear();
+  byHour.set(hourIndex, startOffset);
+  return startOffset;
 }
 
 export function offsetMinutesAt(station: StationTime, utcMs: number): number {

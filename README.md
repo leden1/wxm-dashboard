@@ -54,7 +54,7 @@ wxm/
 | Resolution | **1 minute** per observation on complete history days; the current day only has the hourly `/latest` samples until it is archived. |
 | Same day | `start`/`end` in today's date answers `404 Data not found`; a day is only served once complete. The code only asks for days up to station-local *yesterday*. |
 | Older than ~7 days | `400 Requested day is over limit` on the Pro Personal plan. |
-| Quota | ~1000 calls/station/month → an hourly cron (≤2 calls/run) fits at ~720/month; a 5-minute cron would exhaust the quota in days. |
+| Quota | 1,000 calls/station per quota window (the API has advertised a 30-day reset via `x-ratelimit-reset: 2592000`). Steady state is one `/latest` per hourly run plus one history day per day (~775 in a 31-day month), inside the quota. A `404`/`5xx` history day is retried after 3 h instead of every hour, and `/api/health` exposes a calendar-month `apiCallsThisMonth` counter as an early warning. |
 
 ## Prerequisites
 - A [WeatherXM Pro](https://weatherxm.com) account with your station claimed
@@ -87,8 +87,11 @@ The suite uses Node's built-in test runner; `scripts/test.mjs` bundles the
 TypeScript tests with the esbuild already installed in `worker/`, so there are no
 extra dependencies. It covers DST bucketing (spring-forward and fall-back days),
 station-time chart labels, accumulator rainfall (including gaps and resets), the
-camelCase/snake_case history mapping, and the clear-sky/cloud-cover model. CI
-runs the same commands plus a web build and `wrangler deploy --dry-run`.
+camelCase/snake_case history mapping, the clear-sky/cloud-cover model, the
+per-hour UTC-offset cache (including a fractional-offset zone whose DST
+transition falls inside a UTC hour), the canonical edge-cache keys, and the
+history retry backoff. CI runs the same commands plus a web build and
+`wrangler deploy --dry-run`.
 
 ## Deploy
 ```bash
@@ -103,25 +106,35 @@ npx wrangler secret list            # confirm both are actually there
 #   WXM_TZ (IANA zone, e.g. Europe/Zagreb), WXM_TZ_OFFSET (fallback minutes)
 cd ../web && npm run build && cd ../worker   # vite writes into worker/dist
 npx wrangler deploy                 # must print: schedule: 0 * * * *
-npm run backfill -- 6               # fill the available history window
+npm run backfill                    # one day per call; repeat to fill the window
 npx wrangler tail                   # watch the hourly ingest log lines
 ```
-`npm run backfill` fills at most 6 history days per invocation (default 3; each
-history day is a ~400 KB fetch), so repeat it until `stoppedReason` is `null`.
-A non-null `stoppedReason` means more days remain (`max-days`), the boundary day
-is not published yet (`not-published`), or a real error occurred.
+`npm run backfill` fills **one** history day per invocation (free-plan Workers
+allow 50 D1 queries per request; one 1-minute day needs about 30), so repeat it
+until `stoppedReason` is `null`. A non-null `stoppedReason` means more days
+remain (`max-days`), the boundary day is not published yet (`not-published`), the
+recorded backoff is still active (`backoff`), or a real error occurred. Manual
+runs deliberately ignore the 3 h backoff.
 
 ## API
 | Route | Purpose |
 |---|---|
 | `GET /api/series?range=day\|week\|month\|year` | chart-ready series: 1 h (trailing 24 h) / 1 h / 1 h / 1 day buckets; includes `periodStart`, `tzOffset` and `timeZone` for station-local labels; rainfall is `null` where unknown |
 | `GET /api/latest` | newest observation, row count, `lastIngest`, `lastRowWritten`, plus public `station` and broad `location` names |
-| `GET /api/health` | `ok` is derived from data staleness (≤120 min), plus `lastObs`, `lastIngestAt`, `historyNextDay`, and the same public `station`/`location` (no device ID) |
+| `GET /api/health` | `ok` is derived from data staleness (≤120 min), plus `lastObs`, `lastIngestAt`, `historyNextDay`, `historyRetryAfter`, `apiCallsThisMonth`/`apiCallMonthlyLimit`, and the same public `station`/`location` (no device ID) |
 | `POST /api/admin/ingest` | one cron run now (Bearer `ADMIN_TOKEN`) |
-| `POST /api/admin/backfill?days=N` | fill whole days, oldest-first; default 3, max 6 per call |
+| `POST /api/admin/backfill` | fill **one** whole day, oldest-first; call repeatedly to resume |
 
 `/api/health` deliberately reports `ok:false` while the station feed is stale —
 a Worker that keeps firing its cron but cannot reach WeatherXM is not healthy.
+
+Edge caching is keyed only by the parameters that change a response (for
+`/api/series`, just `range`), so a crawler cannot force a D1 scan with `?cb=...`.
+TTLs follow how often the data moves: `day`/`week` 300 s, `month` 900 s, `year`
+3600 s, `/api/latest` and `/api/health` 60 s. The web client also pauses its
+5-minute refresh while the tab is hidden, and `web/public/robots.txt` disallows
+crawlers entirely. `range=year` never falls back to scanning a year of raw rows
+if `hourly_rollups` is empty; it returns an empty chart until the cron seeds it.
 
 Every response (API and static assets) carries a CSP, HSTS, `nosniff`,
 frame/referrer and permissions policy. The dashboard lazy-loads ECharts into a

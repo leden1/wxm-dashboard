@@ -121,17 +121,38 @@ export default function App() {
       .catch((e: Error) => setError(e.message));
   }, []);
 
+  // Polling a hidden tab still costs D1 reads and WeatherXM-adjacent work, and
+  // a forgotten tab on Year is the most expensive case. Skip while hidden and
+  // refresh once when the tab becomes visible again.
   useEffect(() => {
     loadLatest();
-    const t = setInterval(loadLatest, 5 * 60_000);
-    return () => clearInterval(t);
+    const t = setInterval(() => {
+      if (!document.hidden) loadLatest();
+    }, 5 * 60_000);
+    const onVisible = () => {
+      if (!document.hidden) loadLatest();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [loadLatest]);
 
   // The series endpoint caches for 5 minutes, so refresh the charts on the same
   // cadence. Without this the charts silently froze until the range changed.
   useEffect(() => {
-    const t = setInterval(() => setRefreshTick((k) => k + 1), 5 * 60_000);
-    return () => clearInterval(t);
+    const t = setInterval(() => {
+      if (!document.hidden) setRefreshTick((k) => k + 1);
+    }, 5 * 60_000);
+    const onVisible = () => {
+      if (!document.hidden) setRefreshTick((k) => k + 1);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, []);
 
   useEffect(() => {

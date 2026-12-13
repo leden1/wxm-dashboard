@@ -1,22 +1,78 @@
-# Handoff — 2026-12-12 (external review follow-up)
+# Handoff — 2026-12-13 (quota hardening)
 
-## Current state
+## This round: free-plan quota fixes (deployed)
+
+Worker version **`40beed03-6c1c-4d51-8d7e-f0e2230adab0`**. `npm test` 32/32, both
+typechecks clean, web build clean.
+
+What changed and why:
+
+1. **UTC offset memoised per hour** (`timeZone.ts`). `Intl.formatToParts` ran
+   once per raw 1-minute row, making `range=day` the CPU hotspot (9–21 ms). The
+   cache stores an hour only when its first and last instants share an offset;
+   transition hours are recomputed per timestamp, so even fractional-offset zones
+   whose DST starts mid-UTC-hour stay exact (tested with `America/St_Johns`).
+   Day now needs ~48 `formatToParts` calls instead of ~2,900.
+2. **Canonical edge-cache keys** (`cacheKey.ts`). `/api/series` is keyed by
+   `range` only, so `?cb=...` can no longer force a D1 scan. TTLs: day/week 300 s,
+   month 900 s, year 3600 s (`/api/latest`, `/api/health` stay 60 s). The old
+   300 s TTL equalled the client refresh, so nearly every request missed.
+3. **Hidden tabs stop polling** (`App.tsx`). Both 5-minute timers skip while
+   `document.hidden`, and refresh once on `visibilitychange`.
+4. **WeatherXM call counter** (`ingest.ts`). Every dispatched `/latest` or
+   `/history` call atomically increments `settings.wxm_calls_YYYY-MM`; failures
+   count too. `/api/health` exposes `apiCallsThisMonth` and
+   `apiCallMonthlyLimit: 1000`. It is a calendar-month indicator while
+   WeatherXM's own limit has been advertised as a 30-day window
+   (`x-ratelimit-reset: 2592000`), so treat it as an early warning rather than a
+   precise ledger. The counter starts at this deploy (earlier December calls are
+   not retroactive), so expect 0–1 right after.
+5. **History retry backoff** (`ingest.ts`). A `404` (day not published) or
+   `0/5xx` (upstream down) records `history_retry_after = now + 3 h`; the hourly
+   cron skips history until then (`stoppedReason: "backoff"`). Manual admin runs
+   ignore it, and a caught-up/manual-successful run clears it. Steady state stays
+   ~775 calls/month even when a day publishes late.
+6. **Backfill capped at one day** (`index.ts`). Free-plan Workers allow 50 D1
+   queries per invocation and a 1-minute day needs ~30; `?days=N` was removed.
+   Repeat `POST /api/admin/backfill` to advance the pointer day by day.
+7. **`robots.txt`** (`web/public/robots.txt`) disallows crawlers. `range=year`
+   also refuses the raw-SQL fallback when `hourly_rollups` is empty, because that
+   fallback would scan ~500k rows per miss.
+
+Verified in production:
+
+```
+GET /api/series?range=day&cb=abc123   → x-cache: MISS
+GET /api/series?range=day&cb=zzz999   → x-cache: HIT (different query, same entry)
+GET /robots.txt                       → Disallow: /
+POST /api/admin/ingest                → ok:true, latest 200, nextDay 2026-12-13
+GET /api/health                       → ok:true, apiCallsThisMonth:1,
+                                         historyRetryAfter:null, errors:[]
+```
+
+Deferred deliberately: `daily_rollups` (would cut year D1 reads/CPU), raw-data
+retention (storage grows ~100 MB/year; 500 MB DB cap in ~5 years), and a
+fail-closed rewrite of the raw fallback.
+
+
+## Current state (after the 2026-12-13 deploy)
 
 | Thing | State |
 |---|---|
-| Worker | Deployed `854be39f-adee-43e4-89d7-3601e98a5a03`. `npm test` 25/25, both typechecks clean, web build clean. |
-| Production health | `ok:true`; **17,423 observation rows**; `station:"Beautiful Stone Water"`, `location:"Croatia"`; no `stationId` exposed. |
+| Worker | Deployed `40beed03-6c1c-4d51-8d7e-f0e2230adab0`. `npm test` 32/32, both typechecks clean, web build clean. |
+| Production health | `ok:true`; **18,881 observation rows**; `station:"Beautiful Stone Water"`, `location:"Croatia"`; no `stationId` exposed. `apiCallsThisMonth` starts at the deploy (1 after the verification ingest). |
 | Chart ranges | `day` = trailing **24 h**, hourly buckets (the current day is only sampled hourly). `week|month|year` read `hourly_rollups` and regroup UTC hours into station-local buckets. |
 | Rainfall | Derived only from accumulator deltas (`MAX(precip_accum) − MIN(...)` / adjacent readings). Missing intervals return `precip_mm:null`, which the chart renders as a gap. Production week/month now total **14.73 mm**, matching the accumulator rise; it used to show 35.57 mm from summing instantaneous rates. |
 | Day labels | The 24-hour window is hourly, so adjacent `HH:MM` ticks are distinct; server-side 5-minute labels still add `MM-DD` at local midnight if that bucket size returns. Tooltips use full `YYYY-MM-DD HH:MM` station time. |
-| Charts refresh | `/api/series` is re-fetched every 5 minutes (same as `/api/latest`), and the page shows “Charts updated HH:MM”. Previously charts only loaded on range change. |
+| Charts refresh | `/api/series` is re-fetched every 5 minutes while the tab is visible (paused when `document.hidden`, one refresh on return), and the page shows “Charts updated HH:MM”. Edge TTLs are 300/900/3600 s for day-week/month/year. |
+| Quota guards | WeatherXM calls are counted in `settings.wxm_calls_YYYY-MM` and surfaced by `/api/health` (calendar-month indicator; the API advertises a 30-day window); a 404/5xx history day backs off 3 h; admin backfill is one day per call; `robots.txt` disallows crawlers. |
 | Partial history | Month/Year show “Partial …: archive starts YYYY-MM-DD” because collection began 2026-11-30, while the range starts earlier. |
 | Privacy | Public payloads expose the friendly station name and broad country/region only. Exact coordinates stay in Worker config for the cloud-cover model. |
-| Tests / CI | 25 Node tests, including accumulator gaps/resets, rollup baselines, the history camelCase → snake_case mapping, and theme resolution. CI still needs a git remote to run. |
+| Tests / CI | 32 Node tests, including accumulator gaps/resets, rollup baselines, the history camelCase → snake_case mapping, theme resolution, UTC-offset caching across DST, canonical cache keys, and retry backoff. CI still needs a git remote to run. |
 | Theme | Follows the OS preference on first visit; a header toggle persists light/dark in `localStorage`. `theme-init.js` sets the first paint (CSP-safe external script), and charts re-render with theme-aware axis, grid and tooltip colours. |
 | Git remote | **None yet.** |
 
-## What this review round changed
+## What the 2026-12-12 review round changed
 
 1. **Day range**: `RANGES.day.days` 2 → 1, so the window is 24 h (was 47.7 h / 375 points with duplicate `HH:MM` labels). Buckets are hourly, because the current day only has hourly `/latest` samples; 5-minute buckets would have shown isolated dots after midnight and looked like an outage. Day now returns 25 points over exactly 24 h with every metric present.
 2. **Rainfall audit**: `precipitation_rate` is an instantaneous mm/h sample, sparse (hourly `/latest` rows), and was multiplied by bucket width — inventing 35.57 mm. All totals now come from `precipitation_accumulated` deltas; `precip_mm` is `null` across gaps/resets. Added `fetchRawBaseline` / `fetchRollupBaseline` so the first in-window delta has a previous reading.

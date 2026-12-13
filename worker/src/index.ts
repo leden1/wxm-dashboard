@@ -1,6 +1,7 @@
 import { getLatest, getSeries, isRange } from './queries';
 import type { Range } from './queries';
 import { runIngest, getSettings, setSetting } from './ingest';
+import { canonicalCacheKey } from './cacheKey';
 import { stationPos } from './solar';
 import type { Env } from './types';
 
@@ -50,12 +51,18 @@ function minutesAgo(ts: string | null | undefined): number | null {
 }
 
 async function healthData(env: Env) {
+  // The only monthly quota in the stack: WeatherXM Pro Personal allows 1,000
+  // calls per station per month. Surface the counter so a late-published day or
+  // a manual backfill does not use it up unnoticed.
+  const apiCallsKey = `wxm_calls_${new Date().toISOString().slice(0, 7)}`;
   const s = await getSettings(env, [
     'last_ingest',
     'last_ingest_trigger',
     'last_ingest_ok',
     'last_ingest_error',
     'history_next_day',
+    'history_retry_after',
+    apiCallsKey,
   ]);
   const data = await getLatest(env);
   const ingestAge = minutesAgo(s.last_ingest);
@@ -93,6 +100,9 @@ async function healthData(env: Env) {
     lastIngestTrigger: s.last_ingest_trigger,
     lastIngestOk: s.last_ingest_ok,
     historyNextDay: s.history_next_day,
+    historyRetryAfter: s.history_retry_after || null,
+    apiCallsThisMonth: Number.parseInt(s[apiCallsKey] ?? '0', 10) || 0,
+    apiCallMonthlyLimit: 1000,
     errors,
   };
 }
@@ -147,7 +157,15 @@ async function runIngestSafe(
  * removes most repeat work (and D1 rows read). Only GET responses are cached;
  * admin routes never come through here and stay uncached.
  */
-const SERIES_CACHE_SECONDS = 300;
+// The archive only changes when the hourly cron writes, so month/year do not
+// need a 5-minute cache. Longer TTLs remove the near-100% miss rate caused by
+// the client refreshing on exactly the same 300-second interval.
+const SERIES_CACHE_SECONDS: Record<Range, number> = {
+  day: 300,
+  week: 300,
+  month: 900,
+  year: 3600,
+};
 const LIVE_CACHE_SECONDS = 60;
 
 async function cachedJson(
@@ -158,7 +176,7 @@ async function cachedJson(
 ): Promise<Response> {
   if (req.method !== 'GET') return json(await build());
   const cache = caches.default;
-  const key = new Request(req.url, { method: 'GET' });
+  const key = new Request(canonicalCacheKey(req.url), { method: 'GET' });
   const hit = await cache.match(key);
   if (hit) {
     const copy = new Response(hit.body, hit);
@@ -189,7 +207,7 @@ export default {
         if (p === '/api/series') {
           const range = url.searchParams.get('range') ?? 'week';
           if (!isRange(range)) return json({ error: `invalid range: ${range}` }, 400);
-          return await cachedJson(req, ctx, SERIES_CACHE_SECONDS, () => getSeries(env, range));
+          return await cachedJson(req, ctx, SERIES_CACHE_SECONDS[range], () => getSeries(env, range));
         }
 
         if (p.startsWith('/api/admin/')) {
@@ -197,8 +215,11 @@ export default {
           if (!(await authorized(req, env))) return json({ error: 'unauthorized' }, 401);
           if (p === '/api/admin/ingest') return json(await runIngestSafe(env, 1, 'manual'));
           if (p === '/api/admin/backfill') {
-            const days = Math.min(Math.max(Number.parseInt(url.searchParams.get('days') ?? '3', 10) || 3, 1), 6);
-            return json(await runIngestSafe(env, days, 'manual'));
+            // Workers Free allows 50 D1 queries per invocation, and one archived
+            // day needs ~30 batches (1-minute rows at 5 rows per statement). A
+            // multi-day fill would always fail partway, so advance one day per
+            // call; the history pointer makes repeated calls resume cleanly.
+            return json(await runIngestSafe(env, 1, 'manual'));
           }
           return json({ error: 'not found' }, 404);
         }

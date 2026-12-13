@@ -274,7 +274,13 @@ export async function getSeries(env: Env, range: Range): Promise<SeriesResult> {
     }
   }
 
-  if (points.length === 0) {
+  if (points.length === 0 && range === 'year') {
+    // Year normally comes from hourly_rollups. If that table is missing or
+    // unseeded, the raw fallback would scan a year of 1-minute rows (~500k) per
+    // cache miss, which can exhaust the free-plan daily row budget by itself.
+    // Return an empty chart (the UI shows a gap) and let the cron seed rollups.
+    console.warn('hourly_rollups is empty for range=year; skipping the raw SQL fallback');
+  } else if (points.length === 0) {
     const rows = await rawSeriesSql(env, cfg, tzMod(station.fixedOffset));
     points = seriesFromSqlRows(rows, cfg, range, station.fixedOffset);
   }

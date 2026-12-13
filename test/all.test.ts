@@ -4,3 +4,5 @@ import './chartData.test';
 import './ingest.test';
 import './theme.test';
 import './solar.test';
+import './timeZone.test';
+import './cacheKey.test';

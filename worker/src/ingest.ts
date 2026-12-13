@@ -11,6 +11,22 @@ const DEFAULT_BASE = 'https://pro.weatherxm.com';
 const HISTORY_WINDOW_DAYS = 7;
 /** Days to start from on the very first run, inside HISTORY_WINDOW_DAYS. */
 const INITIAL_FILL_DAYS = 6;
+/**
+ * WeatherXM publishes a completed day some time after local midnight. Retrying
+ * every hour until it appears burns the 1,000 calls/station/month Personal
+ * quota; wait three hours between attempts instead.
+ */
+export const HISTORY_RETRY_BACKOFF_MS = 3 * 60 * 60_000;
+
+export function historyBackoffActive(
+  trigger: 'cron' | 'manual',
+  retryAfter: string | null | undefined,
+  nowMs: number,
+): boolean {
+  if (trigger !== 'cron' || !retryAfter) return false;
+  const at = Date.parse(retryAfter);
+  return Number.isFinite(at) && at > nowMs;
+}
 
 function num(v: unknown): number | null {
   if (v === null || v === undefined || v === '') return null;
@@ -255,6 +271,25 @@ interface ProResponse {
 }
 
 /**
+ * WeatherXM Pro Personal allows 1,000 calls per station per month, and failures
+ * count too. Recording each dispatched request in `settings` makes the monthly
+ * total visible in /api/health; a failed counter write must never break ingest.
+ */
+async function recordApiCall(env: Env): Promise<void> {
+  const key = `wxm_calls_${new Date().toISOString().slice(0, 7)}`;
+  try {
+    await env.DB.prepare(
+      `INSERT INTO settings (key, value) VALUES (?, '1')
+       ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)`,
+    )
+      .bind(key)
+      .run();
+  } catch (e) {
+    console.warn('could not record WeatherXM API call count', e);
+  }
+}
+
+/**
  * Pro API GET. The key travels only in this server-side request, never in a
  * URL, so it cannot leak into access logs.
  */
@@ -271,8 +306,10 @@ async function proFetch(env: Env, path: string): Promise<ProResponse> {
       signal: AbortSignal.timeout(15_000),
     });
   } catch (e) {
+    await recordApiCall(env);
     return { status: 0, ok: false, json: null, bodyHint: e instanceof Error ? e.message : String(e) };
   }
+  await recordApiCall(env);
   const text = await res.text();
   let json: unknown = null;
   try {
@@ -396,7 +433,15 @@ export async function runIngest(env: Env, maxDays = 1, trigger: 'cron' | 'manual
   const latestWritten = latest.row ? await insertRows(env, [latest.row]) : 0;
 
   const oldestAvailable = shiftDay(today, -(HISTORY_WINDOW_DAYS - 1));
-  const storedNextDay = await getSetting(env, 'history_next_day');
+  const [storedNextDay, retryAfterStored] = await Promise.all([
+    getSetting(env, 'history_next_day'),
+    getSetting(env, 'history_retry_after'),
+  ]);
+  // A 404 or 5xx means the day was not published / upstream was down; retrying
+  // hourly would spend up to 24 calls on a day that cannot answer yet. Cron
+  // respects the backoff, manual triggers ignore it (with a deliberate token).
+  const nowMs = now.getTime();
+  const backoffActive = historyBackoffActive(trigger, retryAfterStored, nowMs);
   let nextDay: string;
   if (!storedNextDay) {
     nextDay = shiftDay(today, -INITIAL_FILL_DAYS);
@@ -417,41 +462,49 @@ export async function runIngest(env: Env, maxDays = 1, trigger: 'cron' | 'manual
   let written = latestWritten;
   let stoppedReason: string | null = null;
   let caughtUp = false;
+  let retryAt: number | null = null;
 
-  for (let i = 0; i < maxDays; i++) {
-    if (nextDay > yesterday) {
-      caughtUp = true;
-      break;
-    }
-    const d = await fetchDay(env, station, nextDay);
-    for (const row of d.rows) touchedHours.add(hourOf(row.ts));
-    const dayWritten = await insertRows(env, d.rows);
-    days.push({ day: d.day, status: d.status, fetched: d.fetched, written: dayWritten, error: d.error });
-    fetched += d.fetched;
-    written += dayWritten;
-
-    if (d.error) {
-      // "Requested day is over limit" means the day has fallen outside the
-      // rolling window, so retrying it every run can never succeed and would
-      // burn the API quota while pinning health red. Skip past it instead.
-      if (d.status === 400 && /over limit/i.test(d.error)) {
-        const advanced = nextDay < oldestAvailable ? oldestAvailable : shiftDay(nextDay, 1);
-        console.warn(`history ${nextDay} is outside the API window; skipping to ${advanced}`);
-        nextDay = advanced;
-        continue;
-      }
-      // 404 = the day is not published yet (usually today). This is the normal
-      // boundary, so it is not an ingest failure: retry on the next run without
-      // marking health red.
-      if (d.status === 404) {
-        stoppedReason = 'not-published';
+  if (backoffActive) {
+    stoppedReason = 'backoff';
+  } else {
+    for (let i = 0; i < maxDays; i++) {
+      if (nextDay > yesterday) {
+        caughtUp = true;
         break;
       }
-      errors.push(`${d.day}: ${d.error}`);
-      stoppedReason = 'error';
-      break;
+      const d = await fetchDay(env, station, nextDay);
+      for (const row of d.rows) touchedHours.add(hourOf(row.ts));
+      const dayWritten = await insertRows(env, d.rows);
+      days.push({ day: d.day, status: d.status, fetched: d.fetched, written: dayWritten, error: d.error });
+      fetched += d.fetched;
+      written += dayWritten;
+
+      if (d.error) {
+        // "Requested day is over limit" means the day has fallen outside the
+        // rolling window, so retrying it every run can never succeed and would
+        // burn the API quota while pinning health red. Skip past it instead.
+        if (d.status === 400 && /over limit/i.test(d.error)) {
+          const advanced = nextDay < oldestAvailable ? oldestAvailable : shiftDay(nextDay, 1);
+          console.warn(`history ${nextDay} is outside the API window; skipping to ${advanced}`);
+          nextDay = advanced;
+          continue;
+        }
+        // 404 = the day is not published yet (usually today). This is the normal
+        // boundary, so it is not an ingest failure: retry on the next run without
+        // marking health red. 0/5xx = upstream unreachable or broken; both are
+        // retried on a delay so a slow publication does not eat the quota.
+        if (d.status === 404) {
+          stoppedReason = 'not-published';
+          retryAt = nowMs + HISTORY_RETRY_BACKOFF_MS;
+          break;
+        }
+        if (d.status === 0 || d.status >= 500) retryAt = nowMs + HISTORY_RETRY_BACKOFF_MS;
+        errors.push(`${d.day}: ${d.error}`);
+        stoppedReason = 'error';
+        break;
+      }
+      nextDay = shiftDay(nextDay, 1);
     }
-    nextDay = shiftDay(nextDay, 1);
   }
 
   // The loop can end without either catching up or setting a reason (e.g. the
@@ -474,6 +527,15 @@ export async function runIngest(env: Env, maxDays = 1, trigger: 'cron' | 'manual
   }
 
   await setSetting(env, 'history_next_day', nextDay);
+  // Clear the hint as soon as the history path is no longer blocked (caught up,
+  // or a manual run fetched the pending day); otherwise record the next attempt.
+  if (!backoffActive) {
+    await setSetting(
+      env,
+      'history_retry_after',
+      retryAt === null ? '' : new Date(retryAt).toISOString(),
+    );
+  }
   await setSetting(env, 'last_ingest', now.toISOString());
   if (written > 0) await setSetting(env, 'last_row_written', now.toISOString());
   await setSetting(env, 'last_ingest_trigger', trigger);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mapHistory } from '../worker/src/ingest';
+import { mapHistory, historyBackoffActive, HISTORY_RETRY_BACKOFF_MS } from '../worker/src/ingest';
 
 test('history mapping accepts the snake_case payload used from 2026-12-06', () => {
   const row = mapHistory(
@@ -58,4 +58,18 @@ test('history mapping still accepts the older camelCase payload', () => {
   assert.equal(row.precip_rate, 6);
   assert.equal(row.precip_accum, 100.5);
   assert.equal(Number(row.precip_mm?.toFixed(3)), 0.1);
+});
+
+test('history retry backoff only delays cron runs until the recorded time', () => {
+  const now = Date.parse('2026-12-13T00:00:00Z');
+  const later = new Date(now + HISTORY_RETRY_BACKOFF_MS).toISOString();
+
+  assert.equal(historyBackoffActive('cron', later, now), true);
+  assert.equal(historyBackoffActive('cron', later, now + HISTORY_RETRY_BACKOFF_MS), false);
+  // A manual backfill must always be able to try immediately.
+  assert.equal(historyBackoffActive('manual', later, now), false);
+  // Missing or unparseable hints never block.
+  assert.equal(historyBackoffActive('cron', null, now), false);
+  assert.equal(historyBackoffActive('cron', '', now), false);
+  assert.equal(historyBackoffActive('cron', 'not-a-date', now), false);
 });
