@@ -2,8 +2,8 @@
 
 ## This round: free-plan quota fixes (deployed)
 
-Worker version **`a5dda97f-ecce-41c5-8d6f-6363b6d170e2`** (quota round plus the
-mobile header follow-up below). `npm test` 32/32, both typechecks clean, web
+Worker version **`5f2c8c38-2828-44c3-afee-88ca1ae46e4b`** (quota round plus the
+mobile layout follow-up below). `npm test` 32/32, both typechecks clean, web
 build clean.
 
 What changed and why:
@@ -55,24 +55,34 @@ Deferred deliberately: `daily_rollups` (would cut year D1 reads/CPU), raw-data
 retention (storage grows ~100 MB/year; 500 MB DB cap in ~5 years), and a
 fail-closed rewrite of the raw fallback.
 
-### Mobile header (follow-up, same deploy)
+### Mobile layout (follow-up, deployed)
 
-The header controls were a single 429 px row (badge 45 + gaps + tabs 322 +
-toggle 38), so on a 320–414 px phone the page widened to 453 px and the browser
-zoomed everything out. Under `max-width: 640px` the header-right now wraps: the
-badge and theme toggle share the first row (`margin-left: auto` pins the toggle
-right), and the range tabs take a full-width second row with four equal tap
-targets. Verified in emulated mobile Chromium at 320/360/390/414/768 px:
-`innerWidth === scrollWidth` at every width (no horizontal overflow), tabs are
-63 px each at 320 px, and the 768 px layout is unchanged. Desktop breakpoints
-(1850/2200 px) are untouched.
+The header controls were originally a single 429 px row (badge 45 + gaps + tabs
+322 + toggle 38), so on a 320–414 px phone the page widened to 453 px and the
+browser zoomed everything out. Phones now use a dedicated layout
+(`max-width: 640px`):
+
+- live cards are **two per row** (`.cards` becomes `repeat(2, minmax(0,1fr))`;
+  card padding and a `clamp(16px, 4.8vw, 20px)` value font keep “1004.0 hPa”
+  inside a 131 px card at 320 px);
+- the range tabs sit **below the live cards and directly above the charts**;
+- the header keeps only the title/meta, live badge and theme toggle (toggle
+  pinned right).
+
+`RangeTabs` is rendered twice — in the header and above the charts — and CSS
+hides one copy per breakpoint (`display:none`), so only the visible nav is
+focusable/announced. Verified in emulated mobile Chromium at 320/360/390/414 px
+against production: `innerWidth === scrollWidth`, two card columns, header tabs
+hidden, inline tabs visible with `cardsBottom < tabsTop < chartsTop`, and no
+overflowing values or tab labels. 768 px and desktop keep the original header
+tabs, inline nav hidden, and the auto-fit card grid.
 
 
 ## Current state (after the 2026-12-13 deploy)
 
 | Thing | State |
 |---|---|
-| Worker | Deployed `a5dda97f-ecce-41c5-8d6f-6363b6d170e2`. `npm test` 32/32, both typechecks clean, web build clean. |
+| Worker | Deployed `5f2c8c38-2828-44c3-afee-88ca1ae46e4b`. `npm test` 32/32, both typechecks clean, web build clean. |
 | Production health | `ok:true`; **18,881 observation rows**; `station:"Beautiful Stone Water"`, `location:"Croatia"`; no `stationId` exposed. `apiCallsThisMonth` starts at the deploy (1 after the verification ingest). |
 | Chart ranges | `day` = trailing **24 h**, hourly buckets (the current day is only sampled hourly). `week|month|year` read `hourly_rollups` and regroup UTC hours into station-local buckets. |
 | Rainfall | Derived only from accumulator deltas (`MAX(precip_accum) − MIN(...)` / adjacent readings). Missing intervals return `precip_mm:null`, which the chart renders as a gap. Production week/month now total **14.73 mm**, matching the accumulator rise; it used to show 35.57 mm from summing instantaneous rates. |
@@ -83,7 +93,7 @@ targets. Verified in emulated mobile Chromium at 320/360/390/414/768 px:
 | Privacy | Public payloads expose the friendly station name and broad country/region only. Exact coordinates stay in Worker config for the cloud-cover model. |
 | Tests / CI | 32 Node tests, including accumulator gaps/resets, rollup baselines, the history camelCase → snake_case mapping, theme resolution, UTC-offset caching across DST, canonical cache keys, and retry backoff. CI still needs a git remote to run. |
 | Theme | Follows the OS preference on first visit; a header toggle persists light/dark in `localStorage`. `theme-init.js` sets the first paint (CSP-safe external script), and charts re-render with theme-aware axis, grid and tooltip colours. |
-| Mobile layout | ≤640px: charts are one column, badge + theme toggle sit on their own row, and the four range tabs span the full width; no horizontal overflow from 320px up. |
+| Mobile layout | ≤640px: live cards two per row, range tabs between the live data and the charts, title/badge/theme toggle in the header; no horizontal overflow from 320px up. |
 | Git remote | **None yet.** |
 
 ## What the 2026-12-12 review round changed

@@ -15,6 +15,36 @@ const RANGES: { id: Range; label: string }[] = [
   { id: 'year', label: 'Year' },
 ];
 
+/**
+ * The range switcher is rendered twice: in the header on desktop and between the
+ * live cards and the charts on phones. CSS hides one of them at each breakpoint,
+ * so only the visible copy is focusable or exposed to assistive tech.
+ */
+function RangeTabs({
+  range,
+  onSelect,
+  className,
+}: {
+  range: Range;
+  onSelect: (range: Range) => void;
+  className?: string;
+}) {
+  return (
+    <nav className={`tabs${className ? ` ${className}` : ''}`} aria-label="Chart time range">
+      {RANGES.map((r) => (
+        <button
+          key={r.id}
+          className={`tab ${r.id === range ? 'tab-active' : ''}`}
+          aria-pressed={r.id === range}
+          onClick={() => onSelect(r.id)}
+        >
+          {r.label}
+        </button>
+      ))}
+    </nav>
+  );
+}
+
 // The cron stores a `/latest` row hourly, so the newest row's age ramps from
 // ~5 to ~65 minutes between runs. Flagging offline after 30 minutes made a
 // healthy station show "offline" about half the time; match the server's
@@ -240,18 +270,7 @@ export default function App() {
         <div className="header-right">
           {offline && <span className="badge badge-offline">station offline</span>}
           {!offline && latest?.latest && <span className="badge badge-ok">live</span>}
-          <nav className="tabs" aria-label="Chart time range">
-            {RANGES.map((r) => (
-              <button
-                key={r.id}
-                className={`tab ${r.id === range ? 'tab-active' : ''}`}
-                aria-pressed={r.id === range}
-                onClick={() => setRange(r.id)}
-              >
-                {r.label}
-              </button>
-            ))}
-          </nav>
+          <RangeTabs range={range} onSelect={setRange} className="tabs-header" />
           <button
             type="button"
             className="theme-toggle"
@@ -320,6 +339,8 @@ export default function App() {
             />
           </section>
         )}
+
+        <RangeTabs range={range} onSelect={setRange} className="tabs-inline" />
 
         <section
           className={`charts ${loadingSeries ? 'loading' : ''}`}

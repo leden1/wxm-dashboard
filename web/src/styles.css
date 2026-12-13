@@ -260,6 +260,11 @@ body {
   padding: 24px 0;
 }
 
+/* The phone-only copy of the range switcher, shown between cards and charts. */
+.tabs-inline {
+  display: none;
+}
+
 .chart-box {
   background: var(--card);
   border: 1px solid var(--border);
@@ -292,20 +297,24 @@ body {
   }
 
   /*
-   * The range tabs are ~322px wide and the badge + toggle add another ~107px,
-   * so on a 320-414px phone the header overflowed to 453px and the browser
-   * zoomed the whole page out. Give the tabs their own full-width row (four
-   * equal tap targets) and keep the badge and theme toggle on the row above.
+   * Phone layout: keep the title, live badge and theme toggle in the header,
+   * move the range tabs below the live cards (directly above the charts), and
+   * show the live values two per row. The header tabs are display:none, so the
+   * duplicate nav is not focusable or announced.
    */
   .header-right {
     width: 100%;
-    flex-wrap: wrap;
     gap: 8px;
   }
 
-  .tabs {
-    order: 2;
+  .tabs-header {
+    display: none;
+  }
+
+  .tabs-inline {
+    display: flex;
     width: 100%;
+    margin: 0 0 12px;
   }
 
   .tab {
@@ -316,6 +325,21 @@ body {
 
   .theme-toggle {
     margin-left: auto;
+  }
+
+  /* Two live values per row even at 320px; the value font scales down so
+     "1004.0 hPa" still fits a ~130px card. */
+  .cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin-bottom: 12px;
+  }
+
+  .card {
+    padding: 10px 12px;
+  }
+
+  .card-value {
+    font-size: clamp(16px, 4.8vw, 20px);
   }
 }
 
