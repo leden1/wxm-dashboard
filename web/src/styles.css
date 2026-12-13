@@ -290,6 +290,33 @@ body {
   .charts {
     grid-template-columns: 1fr;
   }
+
+  /*
+   * The range tabs are ~322px wide and the badge + toggle add another ~107px,
+   * so on a 320-414px phone the header overflowed to 453px and the browser
+   * zoomed the whole page out. Give the tabs their own full-width row (four
+   * equal tap targets) and keep the badge and theme toggle on the row above.
+   */
+  .header-right {
+    width: 100%;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .tabs {
+    order: 2;
+    width: 100%;
+  }
+
+  .tab {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 9px 4px;
+  }
+
+  .theme-toggle {
+    margin-left: auto;
+  }
 }
 
 /*
