@@ -19,10 +19,9 @@
  *     1361 W/m^2 with the `1 + 0.033 cos` orbital-eccentricity correction.
  *  3. Transparent-atmosphere transmittance, `0.75 ** (airMass ** 0.678)`.
  *
- * Validated against this station (lat 45.0, lon 18.0, elev 80 m):
- * December clear-sky noon lands at ~290 W/m^2 and June at ~900 W/m^2, and the
- * derived early-December mean of ~78 % matches the overcast continental-autumn
- * climate of the site.
+ * Validated for a mid-latitude continental station: December clear-sky noon
+ * lands at ~290 W/m^2 and June at ~900 W/m^2, and the derived early-December
+ * mean of ~78 % matches the overcast continental-autumn climate of the site.
  *
  * The weak point is deliberately handled rather than hidden: the transparent
  * atmosphere model collapses near the horizon (at 3-5 degrees it predicts less

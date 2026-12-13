@@ -99,10 +99,13 @@ cd worker
 npm run db:apply                    # schema against the remote D1
 npx wrangler secret put WXM_API_KEY
 npx wrangler secret put ADMIN_TOKEN
-npx wrangler secret list            # confirm both are actually there
-# wrangler.jsonc: database_id, WXM_STATION_ID (deviceId),
-#   WXM_STATION_NAME + WXM_STATION_LOCATION (public display; use a broad
-#   region such as "Croatia", never a street address),
+# Private station details are secrets too, so they never land in the repo:
+npx wrangler secret put WXM_STATION_ID   # Pro API deviceId (UUID v1)
+npx wrangler secret put WXM_STATION_LAT  # exact coordinates, for cloud cover
+npx wrangler secret put WXM_STATION_LON
+npx wrangler secret list            # confirm all five are actually there
+# wrangler.jsonc: database_id, WXM_STATION_NAME + WXM_STATION_LOCATION (public
+#   display; use a broad region such as "Croatia", never a street address),
 #   WXM_TZ (IANA zone, e.g. Europe/Zagreb), WXM_TZ_OFFSET (fallback minutes)
 cd ../web && npm run build && cd ../worker   # vite writes into worker/dist
 npx wrangler deploy                 # must print: schedule: 0 * * * *

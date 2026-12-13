@@ -1,4 +1,7 @@
 # Copy to .dev.vars (gitignored) for local development.
 WXM_API_KEY=your-weatherxm-pro-api-key
-WXM_STATION_ID="00000000-0000-1000-8000-000000000000"   # deviceId (UUID v1), NOT the station name
+WXM_STATION_ID=your-station-device-id   # deviceId (UUID v1), NOT the station name
 ADMIN_TOKEN=local-dev-token
+# Optional: only needed for the derived cloud-cover metric in local dev.
+WXM_STATION_LAT=your-station-latitude
+WXM_STATION_LON=your-station-longitude

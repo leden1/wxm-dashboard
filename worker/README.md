@@ -11,7 +11,7 @@ Cloudflare Worker (free plan): WeatherXM Pro ingestion + JSON API + static asset
   upsert dedupe, day-by-day backfill pointer.
 - `src/queries.ts` — 5 min / hourly / daily aggregation, station-timezone bucketing.
 - `src/index.ts` — `/api/*` routes, `/api/health`, admin routes, cron handler, SPA fallback.
-- `scripts/admin-call.mjs` — CLI for the admin endpoints (`npm run ingest`, `npm run backfill -- N`).
+- `scripts/admin-call.mjs` — CLI for the admin endpoints (`npm run ingest`, `npm run backfill`).
 - `scripts/gen-fixture.mjs` — deterministic demo data (no API calls).
 
 ## Local dev
@@ -20,7 +20,8 @@ npm install
 npm run dev                                   # http://localhost:8787 (uses local D1 + .dev.vars)
 ```
 `.dev.vars` (gitignored) needs `WXM_API_KEY`, `WXM_STATION_ID`, `ADMIN_TOKEN`
-(see `.dev.vars.example`). Create the local database with
+(see `.dev.vars.example`); `WXM_STATION_LAT`/`WXM_STATION_LON` are optional and
+only enable the derived cloud-cover metric. Create the local database with
 `npm run db:apply:local` (`--local`, not `db:apply` which targets production).
 
 Trigger the cron handler against the **real** API:
@@ -44,6 +45,10 @@ npx wrangler d1 create wxm                    # copy database_id into wrangler.j
 npm run db:apply:remote                       # schema on production D1
 npx wrangler secret put WXM_API_KEY
 npx wrangler secret put ADMIN_TOKEN           # admin routes answer 401 while unset
+# Private values stay out of the repo:
+npx wrangler secret put WXM_STATION_ID        # Pro API deviceId (UUID v1)
+npx wrangler secret put WXM_STATION_LAT       # exact coordinates, for cloud cover
+npx wrangler secret put WXM_STATION_LON
 npm run build                                 # ../web -> ./dist (served as assets)
 npx wrangler deploy > /tmp/deploy.log 2>&1    # do not pipe this into head/tail: SIGPIPE aborts it
 ```
@@ -51,7 +56,7 @@ Verify:
 ```bash
 curl -s https://<worker>/api/health | jq
 npm run ingest                                # one run now (latest + next history day)
-npm run backfill -- 6                         # up to 6 history days in one run
+npm run backfill                              # one history day per call; repeat to resume
 ```
 `wrangler deploy` prints `schedule: 0 * * * *` — confirm it.
 
@@ -71,6 +76,7 @@ npm run backfill -- 6                         # up to 6 history days in one run
 - D1 rejects statements with more than ~100 bound parameters, so inserts use
   5 rows/statement (`MAX_BIND_PARAMS`) grouped 10 statements per `DB.batch()`.
 - `WXM_STATION_ID` must be the Pro API **deviceId (UUID v1)** from `GET /api/stations`;
-  the friendly name (`WXM_STATION_NAME`) is display only.
+  the friendly name (`WXM_STATION_NAME`) is display only. Store the deviceId and
+  the exact `WXM_STATION_LAT`/`LON` as Worker secrets, not `wrangler.jsonc` vars.
 - Timestamps are stored UTC; `WXM_TZ_OFFSET` (or `settings.tz_offset`) sets chart day
   boundaries.
