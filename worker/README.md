@@ -3,8 +3,11 @@
 Cloudflare Worker (free plan): WeatherXM Pro ingestion + JSON API + static assets.
 
 ## Files
-- `wrangler.jsonc` — D1 binding (`DB`), cron trigger, vars. Keep this file **alone**: a
-  `wrangler.toml` next to it makes `wrangler deploy` fail.
+- `wrangler.jsonc` — D1 binding (`DB`), cron trigger, routes/custom domains, vars.
+  Keep this file **alone**: a `wrangler.toml` next to it makes `wrangler deploy` fail.
+  `396004.xyz/*` is a Worker route (so it works even though the apex has a legacy
+  proxied DNS record), `www.396004.xyz` is a custom domain, and
+  `WXM_CANONICAL_HOST` makes both `www` and `*.workers.dev` 308-redirect to the apex.
 - `schema.sql` — `observations` (UTC timestamps, PK = `ts`) + `settings`
   (ingestion bookkeeping: `history_next_day`, `last_ingest*`).
 - `src/ingest.ts` — Pro API fetch, mapping of the two different response shapes,

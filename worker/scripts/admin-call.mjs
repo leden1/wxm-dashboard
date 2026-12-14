@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const workerUrl = process.env.WORKER_URL ?? 'https://wxm-worker.wxm-worker.workers.dev';
+const workerUrl = process.env.WORKER_URL ?? 'https://396004.xyz';
 
 function token() {
   if (process.env.ADMIN_TOKEN) return process.env.ADMIN_TOKEN;

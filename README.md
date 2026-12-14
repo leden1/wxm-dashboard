@@ -7,6 +7,10 @@ pulls the WeatherXM **Pro API** on an hourly cron into a D1 (SQLite) database,
 and serves a React + ECharts site with day/week/month/year charts of every
 logged value.
 
+**Live:** <https://396004.xyz> — the Worker is attached to the apex through a
+Worker route, `www.396004.xyz` is a custom domain, and the old
+`wxm-worker.wxm-worker.workers.dev` address 308-redirects to it.
+
 ```
 wxm/
 ├── worker/   Cloudflare Worker: cron ingestion, JSON API, static assets
@@ -96,6 +100,11 @@ history retry backoff. CI runs the same commands plus a web build and
 `wrangler deploy --dry-run`.
 
 ## Deploy
+
+Run Wrangler **from `worker/`**. Never from the repo root: without a root
+`wrangler.jsonc`, Wrangler scaffolds one and deploys `web/` as a separate
+assets-only Worker named `wxm`.
+
 ```bash
 cd worker
 npm run db:apply                    # schema against the remote D1
@@ -108,12 +117,29 @@ npx wrangler secret put WXM_STATION_LON
 npx wrangler secret list            # confirm all five are actually there
 # wrangler.jsonc: database_id, WXM_STATION_NAME + WXM_STATION_LOCATION (public
 #   display; use a broad region such as "Croatia", never a street address),
-#   WXM_TZ (IANA zone, e.g. Europe/Zagreb), WXM_TZ_OFFSET (fallback minutes)
-cd ../web && npm run build && cd ../worker   # vite writes into worker/dist
+#   WXM_TZ (IANA zone, e.g. Europe/Zagreb), WXM_TZ_OFFSET (fallback minutes),
+#   WXM_CANONICAL_HOST (public hostname), and the route/custom-domain entries
 npx wrangler deploy                 # must print: schedule: 0 * * * *
 npm run backfill                    # one day per call; repeat to fill the window
 npx wrangler tail                   # watch the hourly ingest log lines
 ```
+
+### Custom domain
+
+`396004.xyz` must be an active zone in the **same Cloudflare account** as the
+Worker. Two entries in `wrangler.jsonc` attach it:
+
+- `396004.xyz/*` — a **Worker route**. Use this when the apex already has
+  (legacy) proxied DNS records; a Workers *custom domain* refuses to overwrite
+  them. The route wins over the old origin, so no DNS deletion is required.
+- `www.396004.xyz` — a **custom domain**; Cloudflare creates its DNS record and
+  certificate automatically.
+
+`WXM_CANONICAL_HOST` makes `www.396004.xyz` and every `*.workers.dev` request
+308-redirect to the apex (308 preserves admin POST bodies). If the zone is still
+behind a **Cloudflare Access** application, remove it first — Access is evaluated
+before Worker routes and will serve its login page instead of the dashboard.
+
 `npm run backfill` fills **one** history day per invocation (free-plan Workers
 allow 50 D1 queries per request; one 1-minute day needs about 30), so repeat it
 until `stoppedReason` is `null`. A non-null `stoppedReason` means more days

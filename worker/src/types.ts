@@ -27,6 +27,11 @@ export interface Env {
   WXM_API_BASE?: string;
   /** Secret bearer token for /api/admin/*. */
   ADMIN_TOKEN?: string;
+  /**
+   * Public hostname the site is served from. Requests that arrive on the
+   * `workers.dev` hostname or on `www.<host>` are permanently redirected here.
+   */
+  WXM_CANONICAL_HOST?: string;
 }
 
 /** Must match `schema.sql` exactly — the INSERT list is derived from it. */

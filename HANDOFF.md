@@ -1,4 +1,43 @@
-# Handoff — 2026-12-13 (quota hardening)
+# Handoff — 2026-12-14 (custom domain)
+
+## This round: `396004.xyz` custom domain (deployed)
+
+Worker version **`04ad3a36-fe92-405f-ba46-f3e36577ffe9`**. `npm test` 36/36, both
+typechecks clean, web build clean.
+
+- The apex `396004.xyz` is attached as a **Worker route** (`396004.xyz/*`, zone
+  `396004.xyz`). The domain still has legacy proxied DNS records, which block a
+  Workers *custom domain*; a route takes precedence over the old origin and needs
+  no DNS deletion.
+- `www.396004.xyz` is a **custom domain** — Cloudflare created its DNS record and
+  certificate.
+- `WXM_CANONICAL_HOST=396004.xyz` makes `www.396004.xyz` and every
+  `*.workers.dev` host 308-redirect to the apex (308 keeps admin POST methods).
+  `<link rel="canonical">` in `web/index.html` points at the apex.
+- `workers_dev` stays enabled as a redirect entry point; preview URLs are off.
+- `scripts/admin-call.mjs` now defaults to `https://396004.xyz`.
+- `canonicalRedirect()` is unit-tested in `test/canonicalHost.test.ts`.
+
+Verified:
+
+```
+GET https://www.396004.xyz/                          → 308 https://396004.xyz/
+HEAD https://wxm-worker.wxm-worker.workers.dev/...   → 308 https://396004.xyz/...
+```
+
+**Outstanding:** the apex is still behind an old **Cloudflare Access**
+application (`bijelicco.cloudflareaccess.com`), which intercepts requests before
+the Worker and returns a 302 login page. Remove that application in Zero Trust →
+Access → Applications; then `https://396004.xyz` serves the dashboard. The
+current Wrangler OAuth token has no Access or DNS scopes (the API answers 403),
+so this step must be done in the dashboard or with a scoped API token.
+
+Deploy trap from this round: running `npx wrangler deploy` at the **repo root**
+(rather than in `worker/`) makes Wrangler scaffold a root config and publish
+`web/` as a separate assets-only Worker named `wxm`. That happened once; the
+Worker was deleted immediately and confirmed to contain no secrets (`.dev.vars`
+lives under `worker/`, outside the `web/` asset directory). Always deploy from
+`worker/`.
 
 ## This round: free-plan quota fixes (deployed)
 

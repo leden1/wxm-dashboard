@@ -13,6 +13,12 @@
     "not_found_handling": "single-page-application",
     "run_worker_first": true
   },
+  "workers_dev": true,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "396004.xyz/*", "zone_name": "396004.xyz" },
+    { "pattern": "www.396004.xyz", "custom_domain": true }
+  ],
   "d1_databases": [
     {
       "binding": "DB",
@@ -27,6 +33,7 @@
     "WXM_TZ": "Europe/Zagreb",
     "WXM_TZ_OFFSET": "60",
     "WXM_STATION_NAME": "Beautiful Stone Water",
-    "WXM_STATION_LOCATION": "Croatia"
+    "WXM_STATION_LOCATION": "Croatia",
+    "WXM_CANONICAL_HOST": "396004.xyz"
   }
 }

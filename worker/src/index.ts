@@ -190,9 +190,35 @@ async function cachedJson(
   return res;
 }
 
+/**
+ * Keep a single canonical origin. Requests that arrive on the old
+ * `*.workers.dev` hostname or on `www.<canonical>` are permanently redirected to
+ * the custom domain, preserving path and query. 308 (not 301) keeps the method
+ * and body of admin POSTs if a script still points at the old hostname. Only
+ * known legacy hosts are redirected, so the Host header cannot turn this into an
+ * open redirect.
+ */
+export function canonicalRedirect(url: URL, env: Env): Response | null {
+  const canonical = env.WXM_CANONICAL_HOST;
+  if (!canonical || url.hostname === canonical) return null;
+  const legacy = url.hostname === `www.${canonical}` || url.hostname.endsWith('.workers.dev');
+  if (!legacy) return null;
+  return withSecurityHeaders(
+    new Response(null, {
+      status: 308,
+      headers: {
+        location: `https://${canonical}${url.pathname}${url.search}`,
+        'cache-control': 'public, max-age=86400',
+      },
+    }),
+  );
+}
+
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
+    const redirect = canonicalRedirect(url, env);
+    if (redirect) return redirect;
     const p = url.pathname;
 
     if (p.startsWith('/api/')) {

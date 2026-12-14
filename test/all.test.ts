@@ -6,3 +6,4 @@ import './theme.test';
 import './solar.test';
 import './timeZone.test';
 import './cacheKey.test';
+import './canonicalHost.test';
