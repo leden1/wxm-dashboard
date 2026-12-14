@@ -62,6 +62,33 @@ export interface LatestResult {
   location: string | null;
 }
 
+export interface LiveWeather {
+  /** Observation time as reported by WeatherXM (ISO 8601 with offset). */
+  ts: string;
+  tsEpoch: number | null;
+  temp: number | null;
+  feels_like: number | null;
+  dew_point: number | null;
+  humidity: number | null;
+  wind_speed: number | null;
+  wind_gust: number | null;
+  wind_dir: number | null;
+  pressure: number | null;
+  uv_index: number | null;
+  solar_irradiance: number | null;
+  precip_rate: number | null;
+  /** Rainfall accumulated so far today, mm. */
+  rain_today: number | null;
+  condition: string | null;
+}
+
+export interface LiveResult {
+  ok: boolean;
+  /** True when the upstream feed failed and the last cached snapshot is shown. */
+  stale?: boolean;
+  weather: LiveWeather | null;
+}
+
 export async function fetchSeries(range: Range): Promise<SeriesResult> {
   const res = await fetch(`/api/series?range=${range}`, { cache: 'no-store' });
   if (!res.ok) throw new Error(`series ${range}: HTTP ${res.status}`);
@@ -71,5 +98,11 @@ export async function fetchSeries(range: Range): Promise<SeriesResult> {
 export async function fetchLatest(): Promise<LatestResult> {
   const res = await fetch('/api/latest', { cache: 'no-store' });
   if (!res.ok) throw new Error(`latest: HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function fetchLive(): Promise<LiveResult> {
+  const res = await fetch('/api/live', { cache: 'no-store' });
+  if (!res.ok) throw new Error(`live: HTTP ${res.status}`);
   return res.json();
 }

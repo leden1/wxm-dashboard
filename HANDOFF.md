@@ -1,4 +1,42 @@
-# Handoff — 2026-12-14 (custom domain)
+# Handoff — 2026-12-14 (live cards)
+
+## This round: on-demand live cards (deployed)
+
+Worker version **`624be2b1-9129-4d45-ad51-2ec5334de98a`**. `npm test` 45/45, both
+typechecks clean, web build clean.
+
+- New `GET /api/live` fetches a snapshot from the **public, keyless** WeatherXM
+  explorer API (`/api/v1/cells/<cell>/devices`) and returns only weather fields:
+  no device UUID, cell centre, address, photos or wallet. It is not the Pro API,
+  so it does not touch the 1,000 calls/station/month quota and writes nothing to
+  D1.
+- The cell is the secret `WXM_CELL_INDEX` (set on `wxm-worker`); the existing
+  `WXM_STATION_ID` secret selects the station from the cell's device list. A
+  single-device cell is accepted when the id is absent, for local dev.
+- Caching: 60 s fresh entry, one-day last-good entry, 15 s failure throttle.
+  An upstream outage serves the last good snapshot with `stale:true`; with no
+  snapshot at all the client silently falls back to the hourly `/api/latest`
+  row. Fixed cache keys, so `?cb=...` cannot force an upstream call.
+- Frontend fetches live **on mount and on `visibilitychange` only** (no polling
+  timer). A local 1-minute tick only re-renders the relative timestamp.
+  Header reads `Updated 5 minutes ago`; badge is `live`, `cached`, `hourly` or
+  `station offline`. The rain card is labelled **Rain today** and uses
+  `precipitation_accumulated` (mm since local midnight); when live is
+  unavailable it falls back to the hourly precipitation-rate card.
+- `fmtAgo()` in `web/src/chartData.ts` formats minutes/hours/days.
+
+Verified in production and in `wrangler dev`:
+
+```
+GET /api/live  → 200, first call x-cache: MISS, next x-cache: HIT
+payload        → temp/rain_today/… only; no id, cellCenter, address
+320 px + 1200 px → cards render, "Rain today", "Updated 5 minutes ago"
+```
+
+Container-cache note: Cloudflare's zone layer serves a 60 s edge HIT and
+rewrites the browser TTL to the zone's 4 h Browser Cache TTL. That is harmless
+because the client uses `fetch(..., { cache: 'no-store' })`; the edge entry
+itself expires after 60 s (confirmed by watching `last-modified` roll over).
 
 ## This round: `396004.xyz` custom domain (deployed)
 

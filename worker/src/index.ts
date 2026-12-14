@@ -3,44 +3,14 @@ import type { Range } from './queries';
 import { runIngest, getSettings, setSetting } from './ingest';
 import { canonicalCacheKey } from './cacheKey';
 import { stationPos } from './solar';
+import { json, withSecurityHeaders } from './http';
+import { getLive } from './live';
 import type { Env } from './types';
 
 /** Cron runs hourly, so anything older than this means ingestion is broken. */
 const CRON_STALE_MINUTES = 75;
 /** The newest stored observation should be within the plan's reporting lag. */
 const DATA_STALE_MINUTES = 120;
-
-/**
- * Headers applied to every response, including static assets. The CSP allows
- * inline styles because ECharts writes style attributes; scripts stay same-origin.
- */
-const SECURITY_HEADERS: Record<string, string> = {
-  'content-security-policy':
-    "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; " +
-    "img-src 'self' data:; font-src 'self'; style-src 'self' 'unsafe-inline'; " +
-    "script-src 'self'; connect-src 'self'; form-action 'self'",
-  'cross-origin-opener-policy': 'same-origin',
-  'permissions-policy': 'camera=(), microphone=(), geolocation=(), interest-cohort=()',
-  'referrer-policy': 'strict-origin-when-cross-origin',
-  'strict-transport-security': 'max-age=31536000; includeSubDomains',
-  'x-content-type-options': 'nosniff',
-  'x-frame-options': 'DENY',
-};
-
-function withSecurityHeaders(res: Response): Response {
-  const out = new Response(res.body, res);
-  for (const [name, value] of Object.entries(SECURITY_HEADERS)) out.headers.set(name, value);
-  return out;
-}
-
-function json(data: unknown, status = 200): Response {
-  return withSecurityHeaders(
-    new Response(JSON.stringify(data), {
-      status,
-      headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
-    }),
-  );
-}
 
 /** Accepts both D1 datetime strings (UTC) and ISO timestamps from settings. */
 function minutesAgo(ts: string | null | undefined): number | null {
@@ -228,6 +198,12 @@ export default {
         }
         if (p === '/api/latest') {
           return await cachedJson(req, ctx, LIVE_CACHE_SECONDS, () => getLatest(env));
+        }
+        if (p === '/api/live') {
+          // On-demand snapshot from the public WeatherXM explorer API. Cached
+          // in the Worker (not D1) so page opens cost at most one upstream call
+          // per minute per edge location; never touches the Pro API quota.
+          return await getLive(env, ctx);
         }
 
         if (p === '/api/series') {

@@ -90,6 +90,20 @@ export function fmtDateTime(epochMs: number, timeZone: string | null, tzOffset: 
   return `${p.year}-${pad(p.month)}-${pad(p.day)} ${pad(p.hour)}:${pad(p.minute)}`;
 }
 
+/**
+ * Relative age for the live reading: "Updated 2 minutes ago". A clock-skewed
+ * future timestamp is clamped to "just now" rather than showing a negative age.
+ */
+export function fmtAgo(epochMs: number, nowMs: number = Date.now()): string {
+  const minutes = Math.floor((nowMs - epochMs) / MINUTE_MS);
+  if (!Number.isFinite(minutes) || minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} minute${minutes === 1 ? '' : 's'} ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} hour${hours === 1 ? '' : 's'} ago`;
+  const days = Math.floor(hours / 24);
+  return `${days} day${days === 1 ? '' : 's'} ago`;
+}
+
 /** `YYYY-MM-DD` in station time, used for coverage notes. */
 export function fmtDay(epochMs: number, timeZone: string | null, tzOffset: number): string {
   const p = wallParts(epochMs, timeZone, tzOffset);

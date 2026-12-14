@@ -5,7 +5,9 @@
 Self-contained weather dashboard on the Cloudflare **free tier**: a Worker
 pulls the WeatherXM **Pro API** on an hourly cron into a D1 (SQLite) database,
 and serves a React + ECharts site with day/week/month/year charts of every
-logged value.
+logged value. The cards at the top add an on-demand **live snapshot** from the
+public explorer feed (fetched on page open, 60 s edge cache, no D1 and no Pro
+quota), while the charts stay on the hourly archive.
 
 **Live:** <https://396004.xyz> — the Worker is attached to the apex through a
 Worker route, `www.396004.xyz` is a custom domain, and the old
@@ -114,7 +116,8 @@ npx wrangler secret put ADMIN_TOKEN
 npx wrangler secret put WXM_STATION_ID   # Pro API deviceId (UUID v1)
 npx wrangler secret put WXM_STATION_LAT  # exact coordinates, for cloud cover
 npx wrangler secret put WXM_STATION_LON
-npx wrangler secret list            # confirm all five are actually there
+npx wrangler secret put WXM_CELL_INDEX   # H3 cell of the public explorer page
+npx wrangler secret list            # confirm all six are actually there
 # wrangler.jsonc: database_id, WXM_STATION_NAME + WXM_STATION_LOCATION (public
 #   display; use a broad region such as "Croatia", never a street address),
 #   WXM_TZ (IANA zone, e.g. Europe/Zagreb), WXM_TZ_OFFSET (fallback minutes),
@@ -123,6 +126,11 @@ npx wrangler deploy                 # must print: schedule: 0 * * * *
 npm run backfill                    # one day per call; repeat to fill the window
 npx wrangler tail                   # watch the hourly ingest log lines
 ```
+
+`WXM_CELL_INDEX` is optional: without it `/api/live` answers `ok:false` and the
+page keeps using the hourly row. It is a secret because the cell narrows the
+location to roughly 5 km²; the device ID and exact coordinates never travel to
+the browser.
 
 ### Custom domain
 
@@ -152,6 +160,7 @@ runs deliberately ignore the 3 h backoff.
 |---|---|
 | `GET /api/series?range=day\|week\|month\|year` | chart-ready series: 1 h (trailing 24 h) / 1 h / 1 h / 1 day buckets; includes `periodStart`, `tzOffset` and `timeZone` for station-local labels; rainfall is `null` where unknown |
 | `GET /api/latest` | newest observation, row count, `lastIngest`, `lastRowWritten`, plus public `station` and broad `location` names |
+| `GET /api/live` | on-demand snapshot from the **public** WeatherXM explorer API: `weather` (station-time `ts`, `tsEpoch`, values, `rain_today` in mm since local midnight) plus `stale:true` when the feed is down. Reduced to weather fields — no device ID, coordinates or address |
 | `GET /api/health` | `ok` is derived from data staleness (≤120 min), plus `lastObs`, `lastIngestAt`, `historyNextDay`, `historyRetryAfter`, `apiCallsThisMonth`/`apiCallMonthlyLimit`, and the same public `station`/`location` (no device ID) |
 | `POST /api/admin/ingest` | one cron run now (Bearer `ADMIN_TOKEN`) |
 | `POST /api/admin/backfill` | fill **one** whole day, oldest-first; call repeatedly to resume |
@@ -166,6 +175,27 @@ TTLs follow how often the data moves: `day`/`week` 300 s, `month` 900 s, `year`
 5-minute refresh while the tab is hidden, and `web/public/robots.txt` disallows
 crawlers entirely. `range=year` never falls back to scanning a year of raw rows
 if `hourly_rollups` is empty; it returns an empty chart until the cron seeds it.
+
+### Live cards
+
+The eight cards at the top are a **display-only** snapshot fetched when the page
+opens (and again when the tab becomes visible) — there is no polling timer. The
+Worker proxies the **public, keyless** WeatherXM explorer API
+(`/api/v1/cells/<cell>/devices`), keeps it at most 60 s in the edge cache, and
+never writes it to D1. Consequences:
+
+- The Pro API quota (1,000 calls/station/month) is untouched.
+- Upstream traffic is capped at roughly one call per minute per active edge
+  location, regardless of visitor count; the station itself publishes about
+  every 5–6 minutes, so nothing is lost by the 60 s cache.
+- Failures are cached for 15 s and the last good snapshot is kept for a day and
+  served with `stale:true`; with no snapshot the page silently falls back to the
+  hourly row and the header timestamp follows that row.
+- The response is filtered to weather fields (`extractLive`), so the device ID,
+  cell centre, address and photo/wallet metadata cannot reach the browser.
+- Rain is labelled **Rain today** and comes from `precipitation_accumulated`
+  (mm since local midnight), which is a different quantity from the hourly
+  `precip_accum` deltas in the charts; the two are never mixed.
 
 Every response (API and static assets) carries a CSP, HSTS, `nosniff`,
 frame/referrer and permissions policy. The dashboard lazy-loads ECharts into a

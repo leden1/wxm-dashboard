@@ -1,7 +1,7 @@
 import { lazy, ReactNode, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
-import { fetchLatest, fetchSeries, LatestResult, Range, SeriesPoint, SeriesResult } from './api';
+import { fetchLatest, fetchLive, fetchSeries, LatestResult, LiveResult, Range, SeriesPoint, SeriesResult } from './api';
 import { CHARTS } from './metrics';
-import { fmtClock, fmtDay, fmtStamp } from './chartData';
+import { fmtAgo, fmtClock, fmtDay } from './chartData';
 import { THEME_COLORS, THEME_STORAGE_KEY, Theme, resolveTheme, toggleTheme } from './theme';
 
 // ECharts is most of the bundle, so keep it out of the initial download. The
@@ -136,11 +136,14 @@ export default function App() {
     resolveTheme(storedTheme(), window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false),
   );
   const [latest, setLatest] = useState<LatestResult | null>(null);
+  const [live, setLive] = useState<LiveResult | null>(null);
   const [series, setSeries] = useState<SeriesResult | null>(null);
   const [loadingSeries, setLoadingSeries] = useState(false);
   const [seriesUpdatedAt, setSeriesUpdatedAt] = useState<number | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  // Incremented once a minute only to re-render the relative "updated" label.
+  const [, setLiveAgeTick] = useState(0);
 
   const loadLatest = useCallback(() => {
     fetchLatest()
@@ -168,6 +171,33 @@ export default function App() {
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [loadLatest]);
+
+  // Live snapshot: fetched when the page opens and when the tab becomes
+  // visible again, never on a timer. The Worker caches it for 60 s, so this
+  // costs at most one WeatherXM call per minute per edge location and no D1.
+  const loadLive = useCallback(() => {
+    fetchLive()
+      .then((r) => setLive(r))
+      .catch(() => setLive({ ok: false, weather: null }));
+  }, []);
+
+  useEffect(() => {
+    loadLive();
+    const onVisible = () => {
+      if (!document.hidden) loadLive();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [loadLive]);
+
+  // "Updated 2 minutes ago" has to keep counting while the page stays open, so
+  // re-render once a minute. This is local state only, no network request.
+  useEffect(() => {
+    const t = setInterval(() => {
+      if (!document.hidden) setLiveAgeTick((k) => k + 1);
+    }, 60_000);
+    return () => clearInterval(t);
+  }, []);
 
   // The series endpoint caches for 5 minutes, so refresh the charts on the same
   // cadence. Without this the charts silently froze until the range changed.
@@ -209,11 +239,14 @@ export default function App() {
 
   const points = useMemo(() => (series ? decorate(series.points) : []), [series]);
 
-  const offline =
-    latest?.latest !== null &&
-    latest?.latest !== undefined &&
-    Date.now() - latest.latest.tsEpoch > OFFLINE_AFTER_MS;
-  const noData = latest !== null && latest.count === 0;
+  const liveWeather = live?.ok && live.weather ? live.weather : null;
+  // Live values replace the hourly row for the cards when available. The union
+  // shares every field the cards read, so the JSX stays the same.
+  const cur = liveWeather ?? latest?.latest ?? null;
+  const lastReadingEpoch = liveWeather?.tsEpoch ?? latest?.latest?.tsEpoch ?? null;
+  const offline = lastReadingEpoch !== null && Date.now() - lastReadingEpoch > OFFLINE_AFTER_MS;
+  const noData = latest !== null && latest.count === 0 && !liveWeather;
+  const lastPullEpoch = latest?.lastIngest ? Date.parse(latest.lastIngest) : NaN;
 
   // Month/Year cover a longer period than the archive does (the Worker only
   // started collecting around 2026-11-30). Say so instead of implying the
@@ -261,15 +294,20 @@ export default function App() {
           <h1>{station}</h1>
           <div className="muted">
             {latest?.location ? `${latest.location} · ` : ''}
-            {latest?.latest
-              ? `Last reading ${fmtStamp(latest.latest.tsEpoch, latest.timeZone ?? null, latest.tzOffset)}`
-              : 'Waiting for the first reading'}
-            {latest?.lastIngest ? ` · last pull ${latest.lastIngest.slice(5, 16).replace('T', ' ')}` : ''}
+            {lastReadingEpoch !== null ? `Updated ${fmtAgo(lastReadingEpoch)}` : 'Waiting for the first reading'}
+            {Number.isFinite(lastPullEpoch) ? ` · pulled ${fmtAgo(lastPullEpoch)}` : ''}
           </div>
         </div>
         <div className="header-right">
-          {offline && <span className="badge badge-offline">station offline</span>}
-          {!offline && latest?.latest && <span className="badge badge-ok">live</span>}
+          {offline ? (
+            <span className="badge badge-offline">station offline</span>
+          ) : liveWeather ? (
+            <span className={`badge ${live?.stale ? 'badge-offline' : 'badge-ok'}`}>
+              {live?.stale ? 'cached' : 'live'}
+            </span>
+          ) : latest?.latest ? (
+            <span className="badge badge-ok">hourly</span>
+          ) : null}
           <RangeTabs range={range} onSelect={setRange} className="tabs-header" />
           <button
             type="button"
@@ -310,31 +348,39 @@ export default function App() {
           </div>
         )}
 
-        {latest?.latest && (
+        {cur && (
           <section className="cards">
             <Card
               label="Temperature"
-              value={`${fmt1(latest.latest.temp)} °C`}
-              sub={`feels ${fmt1(latest.latest.feels_like)}° · dew ${fmt1(latest.latest.dew_point)}°`}
+              value={`${fmt1(cur.temp)} °C`}
+              sub={`feels ${fmt1(cur.feels_like)}° · dew ${fmt1(cur.dew_point)}°`}
             />
-            <Card label="Humidity" value={`${fmt0(latest.latest.humidity)} %`} />
+            <Card label="Humidity" value={`${fmt0(cur.humidity)} %`} />
             <Card
               label="Wind"
-              value={`${fmt1(latest.latest.wind_speed)} m/s`}
-              sub={`gusts ${fmt1(latest.latest.wind_gust)} m/s`}
-              extra={<WindArrow deg={latest.latest.wind_dir} />}
+              value={`${fmt1(cur.wind_speed)} m/s`}
+              sub={`gusts ${fmt1(cur.wind_gust)} m/s`}
+              extra={<WindArrow deg={cur.wind_dir} />}
             />
-            <Card label="Pressure" value={`${fmt1(latest.latest.pressure)} hPa`} />
-            <Card
-              label="Precipitation"
-              value={`${fmt2(latest.latest.precip_rate)} mm/h`}
-              sub={latest.latest.condition ?? undefined}
-            />
-            <Card label="UV index" value={fmt1(latest.latest.uv_index)} />
-            <Card label="Solar" value={`${fmt0(latest.latest.solar_irradiance)} W/m²`} />
+            <Card label="Pressure" value={`${fmt1(cur.pressure)} hPa`} />
+            {liveWeather && liveWeather.rain_today !== null ? (
+              <Card
+                label="Rain today"
+                value={`${fmt2(liveWeather.rain_today)} mm`}
+                sub={liveWeather.condition ?? undefined}
+              />
+            ) : (
+              <Card
+                label="Precipitation"
+                value={`${fmt2(cur.precip_rate)} mm/h`}
+                sub={cur.condition ?? undefined}
+              />
+            )}
+            <Card label="UV index" value={fmt1(cur.uv_index)} />
+            <Card label="Solar" value={`${fmt0(cur.solar_irradiance)} W/m²`} />
             <Card
               label="Cloud cover"
-              value={`${fmt0(latest.cloudCoverDerived)} %`}
+              value={`${fmt0(latest?.cloudCoverDerived)} %`}
               sub="derived from solar irradiance"
             />
           </section>

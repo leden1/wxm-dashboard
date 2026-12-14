@@ -32,6 +32,12 @@ export interface Env {
    * `workers.dev` hostname or on `www.<host>` are permanently redirected here.
    */
   WXM_CANONICAL_HOST?: string;
+  /**
+   * H3 cell index of the station's public WeatherXM explorer cell. Used only
+   * for the on-demand `/api/live` snapshot; keep it a secret so the repository
+   * has no location hint beyond the country.
+   */
+  WXM_CELL_INDEX?: string;
 }
 
 /** Must match `schema.sql` exactly — the INSERT list is derived from it. */

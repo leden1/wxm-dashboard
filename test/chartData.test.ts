@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fmtAxis, fmtDateTime, fmtDay, fmtStamp, seriesData } from '../web/src/chartData';
+import { fmtAgo, fmtAxis, fmtDateTime, fmtDay, fmtStamp, seriesData } from '../web/src/chartData';
 
 const ZONE = 'Europe/Zagreb';
 
@@ -36,6 +36,19 @@ test('the repeated fall-back hour formats the same wall-clock time', () => {
   // 00:30Z is 02:30 CEST; 01:30Z is 02:30 CET after the change.
   assert.equal(fmtStamp(utc('2026-10-25T00:30:00'), ZONE, 120), '10-25 02:30');
   assert.equal(fmtStamp(utc('2026-10-25T01:30:00'), ZONE, 60), '10-25 02:30');
+});
+
+test('relative "updated" labels use minutes, hours and days', () => {
+  const now = utc('2026-12-14T17:00:00');
+  const ago = (ms: number) => now - ms;
+  assert.equal(fmtAgo(ago(-60_000), now), 'just now'); // small clock skew
+  assert.equal(fmtAgo(ago(30_000), now), 'just now');
+  assert.equal(fmtAgo(ago(60_000), now), '1 minute ago');
+  assert.equal(fmtAgo(ago(5 * 60_000), now), '5 minutes ago');
+  assert.equal(fmtAgo(ago(60 * 60_000), now), '1 hour ago');
+  assert.equal(fmtAgo(ago(5 * 60 * 60_000), now), '5 hours ago');
+  assert.equal(fmtAgo(ago(24 * 60 * 60_000), now), '1 day ago');
+  assert.equal(fmtAgo(ago(3 * 24 * 60 * 60_000), now), '3 days ago');
 });
 
 test('series data keeps true instants and breaks gaps with a null', () => {

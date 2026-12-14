@@ -5,3 +5,5 @@ ADMIN_TOKEN=local-dev-token
 # Optional: only needed for the derived cloud-cover metric in local dev.
 WXM_STATION_LAT=your-station-latitude
 WXM_STATION_LON=your-station-longitude
+# Optional: H3 cell from the station's public explorer URL (enables /api/live).
+WXM_CELL_INDEX=your-cell-index

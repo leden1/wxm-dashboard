@@ -13,6 +13,10 @@ Cloudflare Worker (free plan): WeatherXM Pro ingestion + JSON API + static asset
 - `src/ingest.ts` — Pro API fetch, mapping of the two different response shapes,
   upsert dedupe, day-by-day backfill pointer.
 - `src/queries.ts` — 5 min / hourly / daily aggregation, station-timezone bucketing.
+- `src/live.ts` — `/api/live` snapshot from the public, keyless explorer API,
+  edge-cached for 60 s with a one-day last-good fallback; filters out the device
+  ID, coordinates and address.
+- `src/http.ts` — shared `json()` response and security-header helpers.
 - `src/index.ts` — `/api/*` routes, `/api/health`, admin routes, cron handler, SPA fallback.
 - `scripts/admin-call.mjs` — CLI for the admin endpoints (`npm run ingest`, `npm run backfill`).
 - `scripts/gen-fixture.mjs` — deterministic demo data (no API calls).
@@ -24,8 +28,10 @@ npm run dev                                   # http://localhost:8787 (uses loca
 ```
 `.dev.vars` (gitignored) needs `WXM_API_KEY`, `WXM_STATION_ID`, `ADMIN_TOKEN`
 (see `.dev.vars.example`); `WXM_STATION_LAT`/`WXM_STATION_LON` are optional and
-only enable the derived cloud-cover metric. Create the local database with
-`npm run db:apply:local` (`--local`, not `db:apply` which targets production).
+only enable the derived cloud-cover metric, and `WXM_CELL_INDEX` is optional and
+enables `/api/live` (public explorer snapshot; no Pro quota used). Create the
+local database with `npm run db:apply:local` (`--local`, not `db:apply` which
+targets production).
 
 Trigger the cron handler against the **real** API:
 ```bash
@@ -52,6 +58,7 @@ npx wrangler secret put ADMIN_TOKEN           # admin routes answer 401 while un
 npx wrangler secret put WXM_STATION_ID        # Pro API deviceId (UUID v1)
 npx wrangler secret put WXM_STATION_LAT       # exact coordinates, for cloud cover
 npx wrangler secret put WXM_STATION_LON
+npx wrangler secret put WXM_CELL_INDEX        # optional: H3 cell for /api/live
 npm run build                                 # ../web -> ./dist (served as assets)
 npx wrangler deploy > /tmp/deploy.log 2>&1    # do not pipe this into head/tail: SIGPIPE aborts it
 ```
