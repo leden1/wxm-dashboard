@@ -1,7 +1,7 @@
 import { lazy, ReactNode, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { fetchLatest, fetchLive, fetchSeries, LatestResult, LiveResult, Range, SeriesPoint, SeriesResult } from './api';
 import { CHARTS } from './metrics';
-import { fmtAgo, fmtClock, fmtDay } from './chartData';
+import { fmtAgo, fmtDay } from './chartData';
 import { THEME_COLORS, THEME_STORAGE_KEY, Theme, resolveTheme, toggleTheme } from './theme';
 
 // ECharts is most of the bundle, so keep it out of the initial download. The
@@ -139,7 +139,6 @@ export default function App() {
   const [live, setLive] = useState<LiveResult | null>(null);
   const [series, setSeries] = useState<SeriesResult | null>(null);
   const [loadingSeries, setLoadingSeries] = useState(false);
-  const [seriesUpdatedAt, setSeriesUpdatedAt] = useState<number | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [error, setError] = useState<string | null>(null);
   // Incremented once a minute only to re-render the relative "updated" label.
@@ -222,7 +221,6 @@ export default function App() {
       .then((r) => {
         if (!cancelled) {
           setSeries(r);
-          setSeriesUpdatedAt(Date.now());
           setError(null);
         }
       })
@@ -295,7 +293,6 @@ export default function App() {
           <div className="muted">
             {latest?.location ? `${latest.location} · ` : ''}
             {lastReadingEpoch !== null ? `Updated ${fmtAgo(lastReadingEpoch)}` : 'Waiting for the first reading'}
-            {Number.isFinite(lastPullEpoch) ? ` · pulled ${fmtAgo(lastPullEpoch)}` : ''}
           </div>
         </div>
         <div className="header-right">
@@ -330,9 +327,7 @@ export default function App() {
 
         <div className="statusline muted" aria-live="polite">
           {partial ? <span className="coverage">{partial}</span> : null}
-          {seriesUpdatedAt
-            ? `Charts updated ${fmtClock(seriesUpdatedAt, series?.timeZone ?? null, series?.tzOffset ?? 0)}`
-            : ''}
+          {Number.isFinite(lastPullEpoch) ? `Charts updated ${fmtAgo(lastPullEpoch)}` : ''}
           {loadingSeries && series ? ' · refreshing…' : ''}
         </div>
 

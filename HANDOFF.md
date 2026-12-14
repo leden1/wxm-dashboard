@@ -2,7 +2,7 @@
 
 ## This round: on-demand live cards (deployed)
 
-Worker version **`624be2b1-9129-4d45-ad51-2ec5334de98a`**. `npm test` 45/45, both
+Worker version **`cbe01869-d07c-4419-bb28-2e720f32afad`**. `npm test` 45/45, both
 typechecks clean, web build clean.
 
 - New `GET /api/live` fetches a snapshot from the **public, keyless** WeatherXM
@@ -24,6 +24,11 @@ typechecks clean, web build clean.
   `precipitation_accumulated` (mm since local midnight); when live is
   unavailable it falls back to the hourly precipitation-rate card.
 - `fmtAgo()` in `web/src/chartData.ts` formats minutes/hours/days.
+- Exactly **two timestamps** are shown: the header's `Updated X minutes ago`
+  (live snapshot) and the status line's `Charts updated X minutes ago` (server
+  `lastIngest`, refreshed hourly). The old `Charts updated 20:46` tracked the
+  client-side fetch time, so every refresh reset it; that state and the
+  duplicate `pulled …` label were removed.
 
 Verified in production and in `wrangler dev`:
 
