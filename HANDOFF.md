@@ -25,12 +25,23 @@ GET https://www.396004.xyz/                          → 308 https://396004.xyz/
 HEAD https://wxm-worker.wxm-worker.workers.dev/...   → 308 https://396004.xyz/...
 ```
 
-**Outstanding:** the apex is still behind an old **Cloudflare Access**
-application (`bijelicco.cloudflareaccess.com`), which intercepts requests before
-the Worker and returns a 302 login page. Remove that application in Zero Trust →
-Access → Applications; then `https://396004.xyz` serves the dashboard. The
-current Wrangler OAuth token has no Access or DNS scopes (the API answers 403),
-so this step must be done in the dashboard or with a scoped API token.
+**Resolved:** the apex used to be behind a leftover **Cloudflare Access**
+application (`bijelicco.cloudflareaccess.com`, AUD
+`78662d228b13c19ac3d118751ca4c73f5cf0ccb426464300f2e32aafd8d0e0fe`) from the
+domain's previous use, which intercepted requests before the Worker and returned
+a 302 login page. The user deleted it in the Zero Trust dashboard, and the apex
+now serves the dashboard directly:
+
+```
+GET https://396004.xyz/            → 200 (dashboard HTML, canonical link present)
+GET https://396004.xyz/api/health  → {"ok":true, ...}
+GET www / workers.dev              → 308 https://396004.xyz/...
+```
+
+Access apps are account-scoped, so the Wrangler OAuth token's empty
+`/accounts/:id/access/apps` listing was not evidence that no app existed — the
+legacy app lived outside that view. Removal needs the dashboard or a token with
+Access + DNS scopes; the current token answers 403 for zone-level Access.
 
 Deploy trap from this round: running `npx wrangler deploy` at the **repo root**
 (rather than in `worker/`) makes Wrangler scaffold a root config and publish
