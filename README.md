@@ -35,10 +35,11 @@ wxm/
   for every hour it touched. `range=week|month|year` reads those instead of
   scanning the 1-minute archive, then regroups the UTC hours into station-local
   buckets using the IANA zone in `WXM_TZ`, so day boundaries stay correct across
-  DST. `range=day` is a trailing **24-hour** window in hourly buckets,
-  aggregated from raw rows with each row's own offset; zones whose offset is not
-  a whole hour still use raw SQL. Hourly buckets match the current day's hourly
-  sampling (complete history days are 1-minute, so they are averaged).
+  DST. `range=day` is the current **station-local day** (local midnight to now)
+  in hourly buckets, aggregated from raw rows with each row's own offset; zones
+  whose offset is not a whole hour still use raw SQL. Hourly buckets match the
+  current day's hourly sampling (complete history days are 1-minute, so they
+  are averaged).
 - Rainfall comes from the station's monotonic `precipitation_accumulated`
   counter: each bucket reports the rise between accumulator readings. The
   instantaneous `precipitation_rate` is stored but **never** multiplied by a
@@ -158,7 +159,7 @@ runs deliberately ignore the 3 h backoff.
 ## API
 | Route | Purpose |
 |---|---|
-| `GET /api/series?range=day\|week\|month\|year` | chart-ready series: 1 h (trailing 24 h) / 1 h / 1 h / 1 day buckets; includes `periodStart`, `tzOffset` and `timeZone` for station-local labels; rainfall is `null` where unknown |
+| `GET /api/series?range=day\|week\|month\|year` | chart-ready series: current station-local day from midnight to now (1 h buckets) / 7-day 1 h / 31-day 1 h / 366-day buckets; includes `periodStart`, `tzOffset` and `timeZone` for station-local labels; rainfall is `null` where unknown |
 | `GET /api/latest` | newest observation, row count, `lastIngest`, `lastRowWritten`, plus public `station` and broad `location` names |
 | `GET /api/live` | on-demand snapshot from the **public** WeatherXM explorer API: `weather` (station-time `ts`, `tsEpoch`, values, `rain_today` in mm since local midnight) plus `stale:true` when the feed is down. Reduced to weather fields — no device ID, coordinates or address |
 | `GET /api/health` | `ok` is derived from data staleness (≤120 min), plus `lastObs`, `lastIngestAt`, `historyNextDay`, `historyRetryAfter`, `apiCallsThisMonth`/`apiCallMonthlyLimit`, and the same public `station`/`location` (no device ID) |

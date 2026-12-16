@@ -9,7 +9,7 @@ import { THEME_COLORS, THEME_STORAGE_KEY, Theme, resolveTheme, toggleTheme } fro
 const TimeChart = lazy(() => import('./TimeChart').then((m) => ({ default: m.TimeChart })));
 
 const RANGES: { id: Range; label: string }[] = [
-  { id: 'day', label: 'Day' },
+  { id: 'day', label: 'Today' },
   { id: 'week', label: 'Week' },
   { id: 'month', label: 'Month' },
   { id: 'year', label: 'Year' },

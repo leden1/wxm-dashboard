@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { aggregateRaw, aggregateRollups } from '../worker/src/series';
 import { hourOf } from '../worker/src/rollups';
-import { offsetMinutesAt, resolveStationTime, validTimeZone } from '../worker/src/timeZone';
+import { offsetMinutesAt, resolveStationTime, startOfLocalDayUtc, validTimeZone } from '../worker/src/timeZone';
 
 const station = resolveStationTime({ WXM_TZ: 'Europe/Zagreb', WXM_TZ_OFFSET: '60' } as never, 60);
 
@@ -40,6 +40,23 @@ test('offsets follow EU DST transitions', () => {
   // 2026-10-25: 01:00 UTC is the fall back from 03:00 CEST to 02:00 CET.
   assert.equal(offsetMinutesAt(station, utc('2026-10-25T00:30:00')), 120);
   assert.equal(offsetMinutesAt(station, utc('2026-10-25T01:30:00')), 60);
+});
+
+test('station-local day starts at local midnight, including DST days', () => {
+  // Winter (UTC+1): 19:56 local on Dec 16 starts at 23:00Z Dec 15.
+  assert.equal(startOfLocalDayUtc(station, utc('2026-12-16T18:56:00')), utc('2026-12-15T23:00:00'));
+  // Just before local midnight still resolves the previous local day.
+  assert.equal(startOfLocalDayUtc(station, utc('2026-12-15T22:59:00')), utc('2026-12-14T23:00:00'));
+  // Summer (UTC+2): local midnight is 22:00Z the day before.
+  assert.equal(startOfLocalDayUtc(station, utc('2026-07-15T12:00:00')), utc('2026-07-14T22:00:00'));
+  // Spring-forward day starts at 23:00Z; fall-back day starts at 22:00Z.
+  assert.equal(startOfLocalDayUtc(station, utc('2026-03-29T12:00:00')), utc('2026-03-28T23:00:00'));
+  assert.equal(startOfLocalDayUtc(station, utc('2026-10-25T12:00:00')), utc('2026-10-24T22:00:00'));
+  // Fixed-offset fallback without an IANA zone.
+  assert.equal(
+    startOfLocalDayUtc({ timeZone: null, fixedOffset: -300 }, utc('2026-12-16T03:00:00')),
+    utc('2026-12-15T05:00:00'),
+  );
 });
 
 test('daily rollups use local midnight across spring forward', () => {

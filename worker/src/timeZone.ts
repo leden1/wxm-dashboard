@@ -52,6 +52,7 @@ export function validTimeZone(zone: string | null | undefined): string | null {
 const offsetCache = new Map<string, Map<number, number>>();
 const MAX_CACHED_HOURS_PER_ZONE = 10_000;
 const HOUR_MS = 3_600_000;
+const MINUTE_MS = 60_000;
 
 function computeZoneOffsetMinutes(zone: string, utcMs: number): number {
   const parts = formatterFor(zone).formatToParts(new Date(utcMs));
@@ -98,6 +99,24 @@ export function offsetMinutesAt(station: StationTime, utcMs: number): number {
   if (!station.timeZone) return station.fixedOffset;
   const offset = zoneOffsetMinutes(station.timeZone, utcMs);
   return Number.isFinite(offset) ? offset : station.fixedOffset;
+}
+
+/**
+ * UTC instant of the start (00:00 station wall clock) of the local calendar day
+ * containing `utcMs`. The offset is resolved at the candidate midnight too, so
+ * DST-transition days start at the correct local boundary.
+ */
+export function startOfLocalDayUtc(station: StationTime, utcMs: number): number {
+  const offsetAtNow = offsetMinutesAt(station, utcMs);
+  const wall = new Date(utcMs + offsetAtNow * MINUTE_MS);
+  const wallMidnightAsUtc = Date.UTC(wall.getUTCFullYear(), wall.getUTCMonth(), wall.getUTCDate());
+  let startMs = wallMidnightAsUtc - offsetAtNow * MINUTE_MS;
+  for (let i = 0; i < 3; i++) {
+    const next = wallMidnightAsUtc - offsetMinutesAt(station, startMs) * MINUTE_MS;
+    if (next === startMs) break;
+    startMs = next;
+  }
+  return startMs;
 }
 
 export function resolveStationTime(env: Env, fixedOffset: number): StationTime {

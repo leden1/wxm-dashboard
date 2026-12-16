@@ -9,7 +9,7 @@ import {
   type RollupRow,
   type SeriesBucket,
 } from './series';
-import { offsetMinutesAt, resolveStationTime, type StationTime } from './timeZone';
+import { offsetMinutesAt, resolveStationTime, startOfLocalDayUtc, type StationTime } from './timeZone';
 import type { Env, ObsRow } from './types';
 
 export type { Range };
@@ -20,11 +20,10 @@ type Bucket = '5min' | 'hour' | 'day';
 // returning raw rows for `day` would send ~2900 points and, with a LIMIT, would
 // silently truncate the window it claims to cover.
 const RANGES: Record<Range, { days: number; bucket: Bucket; bucketMinutes: number }> = {
-  // Hourly, not 5-minute: complete archive days have 1-minute readings, but the
-  // current day only has the hourly `/latest` samples until it is archived. A
-  // 5-minute view of a 24-hour window would therefore be mostly isolated points
-  // after midnight — which reads as an outage. Hourly buckets match the coarsest
-  // source cadence and still give 24 points for the day.
+  // Hourly buckets match the coarsest source cadence and still give 24 points
+  // for a full day. "Today" starts at station-local midnight, not 24 hours ago;
+  // once the current day is archived at 1-minute resolution it is still
+  // averaged into the same hourly buckets.
   day: { days: 1, bucket: 'hour', bucketMinutes: 60 },
   week: { days: 7, bucket: 'hour', bucketMinutes: 60 },
   month: { days: 31, bucket: 'hour', bucketMinutes: 60 },
@@ -55,6 +54,11 @@ function tzMod(offsetMinutes: number): string {
 
 function num(v: unknown): number | null {
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+/** Stored `observations.ts` timestamps are UTC `YYYY-MM-DD HH:MM:SS`. */
+function sqlUtc(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
 }
 
 export interface SeriesPoint extends SeriesBucket {
@@ -136,8 +140,9 @@ const AVG_METRICS_SELECT = AVG_METRICS.map((m) => `ROUND(AVG(${m}), 3) AS ${m}`)
 
 async function rawSeriesSql(
   env: Env,
-  cfg: { bucket: Bucket; bucketMinutes: number; days: number },
+  cfg: { bucket: Bucket },
   mod: string,
+  sinceMs: number,
 ): Promise<RawSqlRow[]> {
   // Only the averaged values are plotted. MIN/MAX used to be computed for every
   // metric but nothing consumed them, so they are gone.
@@ -153,13 +158,11 @@ async function rawSeriesSql(
       ROUND(((degrees(atan2(AVG(sin(radians(wind_dir))), AVG(cos(radians(wind_dir)))))) + 360) % 360, 1) AS wind_dir,
       COUNT(*) AS n
     FROM observations
-    WHERE ts >= datetime('now', ?)
+    WHERE ts >= ?
     GROUP BY bucket
     ORDER BY bucket ASC
     LIMIT 4000`;
-  const { results } = await env.DB.prepare(sql)
-    .bind(`-${cfg.days} days`)
-    .all<RawSqlRow>();
+  const { results } = await env.DB.prepare(sql).bind(sqlUtc(sinceMs)).all<RawSqlRow>();
   return results ?? [];
 }
 
@@ -213,21 +216,21 @@ async function fetchRollupBaseline(env: Env, days: number): Promise<RollupRow | 
   );
 }
 
-async function fetchRawObservations(env: Env, days: number): Promise<RawSeriesRow[]> {
+async function fetchRawObservations(env: Env, sinceMs: number): Promise<RawSeriesRow[]> {
   const { results } = await env.DB.prepare(
-    `SELECT * FROM observations WHERE ts >= datetime('now', ?) ORDER BY ts ASC`,
+    `SELECT * FROM observations WHERE ts >= ? ORDER BY ts ASC`,
   )
-    .bind(`-${days} days`)
+    .bind(sqlUtc(sinceMs))
     .all<RawSeriesRow>();
   return results ?? [];
 }
 
 /** Last accumulator reading before the window, used to seed the first delta. */
-async function fetchRawBaseline(env: Env, days: number): Promise<AccumSample | null> {
+async function fetchRawBaseline(env: Env, sinceMs: number): Promise<AccumSample | null> {
   const row = await env.DB.prepare(
-    `SELECT ts, precip_accum FROM observations WHERE ts < datetime('now', ?) AND precip_accum IS NOT NULL ORDER BY ts DESC LIMIT 1`,
+    `SELECT ts, precip_accum FROM observations WHERE ts < ? AND precip_accum IS NOT NULL ORDER BY ts DESC LIMIT 1`,
   )
-    .bind(`-${days} days`)
+    .bind(sqlUtc(sinceMs))
     .first<{ ts: string; precip_accum: number }>();
   if (!row) return null;
   const tsMs = Date.parse(`${row.ts.replace(' ', 'T')}Z`);
@@ -249,16 +252,21 @@ function hasWholeHourOffsets(station: StationTime, days: number): boolean {
 export async function getSeries(env: Env, range: Range): Promise<SeriesResult> {
   const station = await getStationTime(env);
   const cfg = RANGES[range];
-  const tzOffset = offsetMinutesAt(station, Date.now());
+  const nowMs = Date.now();
+  const tzOffset = offsetMinutesAt(station, nowMs);
+  // "Today" is the current station-local calendar day, midnight to now; the
+  // other ranges are trailing windows ending now.
+  const periodStart =
+    range === 'day' ? startOfLocalDayUtc(station, nowMs) : nowMs - cfg.days * 86_400_000;
   let points: SeriesPoint[] = [];
 
   if (range === 'day') {
     // Aggregate the raw rows in JS with each row's own offset (DST-exact). The
-    // baseline row just before the window makes the first accumulator delta
+    // baseline row just before local midnight makes the first accumulator delta
     // exact. Raw rows also let the day window work for any timezone.
     const [rows, baseline] = await Promise.all([
-      fetchRawObservations(env, cfg.days),
-      fetchRawBaseline(env, cfg.days),
+      fetchRawObservations(env, periodStart),
+      fetchRawBaseline(env, periodStart),
     ]);
     points = aggregateRaw(rows, station, cfg.bucketMinutes, range, baseline);
   } else if (hasWholeHourOffsets(station, cfg.days)) {
@@ -281,7 +289,7 @@ export async function getSeries(env: Env, range: Range): Promise<SeriesResult> {
     // Return an empty chart (the UI shows a gap) and let the cron seed rollups.
     console.warn('hourly_rollups is empty for range=year; skipping the raw SQL fallback');
   } else if (points.length === 0) {
-    const rows = await rawSeriesSql(env, cfg, tzMod(station.fixedOffset));
+    const rows = await rawSeriesSql(env, cfg, tzMod(station.fixedOffset), periodStart);
     points = seriesFromSqlRows(rows, cfg, range, station.fixedOffset);
   }
 
@@ -290,7 +298,7 @@ export async function getSeries(env: Env, range: Range): Promise<SeriesResult> {
   return {
     range,
     bucketMinutes: cfg.bucketMinutes,
-    periodStart: Date.now() - cfg.days * 86_400_000,
+    periodStart,
     tzOffset,
     timeZone: station.timeZone,
     points,

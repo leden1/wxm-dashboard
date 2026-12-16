@@ -1,6 +1,27 @@
-# Handoff — 2026-12-14 (live cards)
+# Handoff — 2026-12-16 (Today chart starts at local midnight)
 
-## This round: on-demand live cards (deployed)
+## This round: Today chart from midnight (deployed)
+
+Worker version **`a8c8d7ab-181f-41e2-a465-7e211411a32d`**. `npm test` 48/48, both
+typechecks clean, web build clean.
+
+- `range=day` now returns the current **station-local calendar day** (local
+  midnight → now) instead of a trailing 24-hour window. The tab is labelled
+  **Today** (was **Day**); all other ranges stay trailing windows.
+- Added `startOfLocalDayUtc()` in `worker/src/timeZone.ts`, resolving the UTC
+  offset at the candidate midnight so DST transition days start at the correct
+  local 00:00 boundary. `getSeries()` uses that cutoff for the day raw rows and
+  the rainfall accumulator baseline, and reports it as `periodStart`.
+- The raw SQL fallback now takes an explicit window start too, so an empty day
+  cannot fall back to returning yesterday's 24 hours.
+- Day buckets stay hourly (the current day is sampled hourly by `/latest`; an
+  archived day is averaged from its 1-minute rows). Chart dimensions, dark mode
+  and the 3-column layout are unchanged.
+- Tests: added `startOfLocalDayUtc` coverage (winter/summer, spring/fall DST,
+  fixed offset) and `test/queries.test.ts` pinning the day cutoff/baseline and
+  exclusion of the previous local day.
+
+## Earlier round: on-demand live cards (deployed)
 
 Worker version **`cbe01869-d07c-4419-bb28-2e720f32afad`**. `npm test` 45/45, both
 typechecks clean, web build clean.
@@ -177,14 +198,14 @@ tabs, inline nav hidden, and the auto-fit card grid.
 |---|---|
 | Worker | Deployed `5f2c8c38-2828-44c3-afee-88ca1ae46e4b`. `npm test` 32/32, both typechecks clean, web build clean. |
 | Production health | `ok:true`; **18,881 observation rows**; `station:"Beautiful Stone Water"`, `location:"Croatia"`; no `stationId` exposed. `apiCallsThisMonth` starts at the deploy (1 after the verification ingest). |
-| Chart ranges | `day` = trailing **24 h**, hourly buckets (the current day is only sampled hourly). `week|month|year` read `hourly_rollups` and regroup UTC hours into station-local buckets. |
+| Chart ranges | `day` = current **station-local day** (local midnight → now), hourly buckets (the current day is only sampled hourly until archived). `week|month|year` read `hourly_rollups` and regroup UTC hours into station-local buckets. |
 | Rainfall | Derived only from accumulator deltas (`MAX(precip_accum) − MIN(...)` / adjacent readings). Missing intervals return `precip_mm:null`, which the chart renders as a gap. Production week/month now total **14.73 mm**, matching the accumulator rise; it used to show 35.57 mm from summing instantaneous rates. |
-| Day labels | The 24-hour window is hourly, so adjacent `HH:MM` ticks are distinct; server-side 5-minute labels still add `MM-DD` at local midnight if that bucket size returns. Tooltips use full `YYYY-MM-DD HH:MM` station time. |
+| Day labels | The Today window is hourly (`MM-DD HH:MM` ticks) and same-day; tooltips use full `YYYY-MM-DD HH:MM` station time. Week/Month/Year labels stay station-local across DST. |
 | Charts refresh | `/api/series` is re-fetched every 5 minutes while the tab is visible (paused when `document.hidden`, one refresh on return), and the page shows “Charts updated HH:MM”. Edge TTLs are 300/900/3600 s for day-week/month/year. |
 | Quota guards | WeatherXM calls are counted in `settings.wxm_calls_YYYY-MM` and surfaced by `/api/health` (calendar-month indicator; the API advertises a 30-day window); a 404/5xx history day backs off 3 h; admin backfill is one day per call; `robots.txt` disallows crawlers. |
 | Partial history | Month/Year show “Partial …: archive starts YYYY-MM-DD” because collection began 2026-11-30, while the range starts earlier. |
 | Privacy | Public payloads expose the friendly station name and broad country/region only. The station deviceId and exact coordinates are Worker **secrets** (`wrangler secret put`), never in the repo. |
-| Tests / CI | 32 Node tests, including accumulator gaps/resets, rollup baselines, the history camelCase → snake_case mapping, theme resolution, UTC-offset caching across DST, canonical cache keys, and retry backoff. CI runs on GitHub Actions for every push/PR. |
+| Tests / CI | 48 Node tests, including Today's local-midnight cutoff, accumulator gaps/resets, rollup baselines, the history camelCase → snake_case mapping, theme resolution, UTC-offset caching across DST, canonical cache keys, and retry backoff. CI runs on GitHub Actions for every push/PR. |
 | Theme | Follows the OS preference on first visit; a header toggle persists light/dark in `localStorage`. `theme-init.js` sets the first paint (CSP-safe external script), and charts re-render with theme-aware axis, grid and tooltip colours. |
 | Mobile layout | ≤640px: live cards two per row, range tabs between the live data and the charts, title/badge/theme toggle in the header; no horizontal overflow from 320px up. |
 | Git remote | `https://github.com/leden1/wxm-dashboard` (public). |

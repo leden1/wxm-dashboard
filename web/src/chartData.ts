@@ -73,8 +73,8 @@ export function fmtAxis(
   const hm = `${pad(p.hour)}:${pad(p.minute)}`;
   if (bucketMinutes >= 1440) return md;
   if (bucketMinutes >= 60) return `${md} ${hm}`;
-  // The 24-hour Day view crosses midnight, so the date is needed at 00:00 to
-  // avoid showing two identical HH:MM labels for different days.
+  // A Day/Today view with 5-minute buckets can cross local midnight, so the
+  // date is needed at 00:00 to avoid duplicate HH:MM labels on different days.
   return p.hour === 0 ? `${md} ${hm}` : hm;
 }
 

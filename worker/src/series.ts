@@ -270,7 +270,8 @@ export function aggregateRollups(
 }
 
 /**
- * Aggregate raw rows into local buckets (used for the trailing-24h `day` range).
+ * Aggregate raw rows into local buckets (used for the station-local `day` range,
+ * midnight to now).
  * Each row is placed with the offset at its own instant, so a DST transition
  * inside the window is handled exactly.
  *
